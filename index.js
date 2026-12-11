@@ -1414,8 +1414,10 @@ client.on(
 client.on(
   Events.MessageDeleteBulk,
   async messages => {
-    const first =
-      messages.first();
+    const eligibleMessages = messages.filter(message =>
+      CONFIG.logBotMessages || !message.author?.bot
+    );
+    const first = eligibleMessages.first();
 
     if (
       !first?.guild ||
@@ -1426,7 +1428,7 @@ client.on(
 
     const rows =
       await Promise.all(
-        messages.map(
+        eligibleMessages.map(
           async msg => {
             const saved =
               messageCache.get(
@@ -1455,7 +1457,7 @@ client.on(
       title:
         '🗑️ BULK MESSAGE DELETE',
       description:
-        `**تم حذف ${messages.size} رسالة مرة واحدة**`,
+        `**تم حذف ${eligibleMessages.size} رسالة مرة واحدة**`,
       color: COLORS.danger,
       fields: [
         {
