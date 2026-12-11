@@ -442,6 +442,30 @@ function code(text, max = 900) {
   return `\`\`\`\n${trim(text, max)}\n\`\`\``;
 }
 
+// Timeout lengths read best in one unit: 59min, 2h, 13day, 2weeks, 1month.
+function formatDuration(ms) {
+  const total = Math.max(0, Number(ms) || 0);
+  const minutes = Math.floor(total / 60000);
+  if (minutes < 1) return `${Math.max(1, Math.round(total / 1000))}s`;
+  if (minutes < 60) return `${minutes}min`;
+
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h`;
+
+  const days = Math.floor(hours / 24);
+  if (days < 28) {
+    // Weeks only when the length is whole weeks, otherwise keep the days.
+    if (days >= 7 && days % 7 === 0) {
+      const weeks = days / 7;
+      return weeks === 1 ? '1week' : `${weeks}weeks`;
+    }
+    return `${days}day`;
+  }
+
+  const months = Math.floor(days / 30);
+  return months <= 1 ? '1month' : `${months}months`;
+}
+
 function userInfo(user) {
   if (!user) return 'لم يتم تحديد المستخدم';
 
@@ -3503,7 +3527,7 @@ client.on(Events.AutoModerationActionExecution, async execution => {
     : 'غير متاح';
   const durationSeconds = execution.action?.metadata?.durationSeconds;
   const durationText = Number.isFinite(durationSeconds)
-    ? `<t:${Math.floor(Date.now() / 1000) + durationSeconds}:R> (${durationSeconds} ثانية)`
+    ? formatDuration(durationSeconds * 1000)
     : 'غير متاحة من Discord';
 
   const logged = await sendLog('timeouts', {
@@ -3555,6 +3579,19 @@ client.on(
         ['nick', 'nickname']
       );
 
+      // The audit entry carries the authoritative before/after pair. The cached
+      // oldMember can hold an older name when the bot missed an earlier change, so
+      // prefer what Discord recorded for this change.
+      const nickChange = (audit?.changes || []).find(change =>
+        change.key === 'nick' || change.key === 'nickname'
+      );
+      const oldNickname = nickChange && 'old' in nickChange
+        ? nickChange.old
+        : oldMember.nickname;
+      const newNickname = nickChange && 'new' in nickChange
+        ? nickChange.new
+        : newMember.nickname;
+
       await sendLog('logs', {
         title: '✏️ NICKNAME UPDATED',
         description: '**تم تغيير اسم العضو داخل السيرفر**',
@@ -3564,15 +3601,19 @@ client.on(
           { name: '👤 العضو', value: memberInfo(newMember) },
           {
             name: '⬅️ الاسم القديم',
-            value: oldMember.nickname || oldMember.user.username
+            value: oldNickname || oldMember.user.username
           },
           {
             name: '➡️ الاسم الجديد',
-            value: newMember.nickname || newMember.user.username
+            value: newNickname || newMember.user.username
           },
           {
             name: '🛡️ بواسطة',
-            value: await executorInfo(audit)
+            // Discord writes no audit entry when a member renames themself, so an
+            // absent entry means a self change far more often than a missed one.
+            value: audit?.executorId || audit?.executor?.id
+              ? await executorInfo(audit)
+              : `${userInfo(newMember.user)} **(تغيير ذاتي - غير مؤكد من Discord)**`
           }
         ]
       });
@@ -3605,7 +3646,7 @@ client.on(
             thumbnail: newMember.user.displayAvatarURL(),
             fields: [
               { name: '👤 العضو', value: memberInfo(newMember) },
-              { name: '⏱️ المدة', value: newTimeout ? '<t:' + Math.floor(newTimeout / 1000) + ':F>' : 'تم الإلغاء' },
+              { name: '⏱️ المدة', value: newTimeout ? formatDuration(newTimeout - Date.now()) : 'تم الإلغاء' },
               { name: '📝 السبب', value: audit.reason?.trim() || 'لم يتم تحديد سبب' },
               { name: '🛡️ بواسطة', value: await executorInfo(audit) }
             ]
