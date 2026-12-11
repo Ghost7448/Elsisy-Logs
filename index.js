@@ -88,6 +88,10 @@ const pendingVoiceDisconnects = new Map();
 const AUDIT_REUSE_MAX_AGE = 15 * 60 * 1000;
 // A repeated voice-state update for a disconnect we just attributed is not a new action.
 const DUPLICATE_CLAIM_WINDOW = 5000;
+// Claims live in memory, so a restart forgets them. An entry this process has never
+// seen is only trusted while it is this fresh, which keeps an entry from before the
+// restart from being claimed again for a member leaving on their own.
+const FRESH_ENTRY_CLAIM_MAX_AGE = 20000;
 
 // ============================================
 // BULK VOICE DISCONNECT CACHE
@@ -957,14 +961,19 @@ function claimVoiceAuditEntry(guild, entry, memberId) {
   if (!guild || !entry || !memberId) return false;
 
   const key = `${guild.id}:${entry.id}`;
+  const count = getAuditCount(entry);
+  const id = String(memberId);
   let claim = voiceAuditClaims.get(key);
+
   if (!claim) {
+    // First time this process sees this entry: a restart wiped the claim, so the
+    // count tells us nothing about what was already handled. Only a genuinely
+    // fresh entry can be attributed.
+    if (Date.now() - entry.createdTimestamp > FRESH_ENTRY_CLAIM_MAX_AGE) return false;
     claim = { consumed: 0, members: new Map() };
     voiceAuditClaims.set(key, claim);
   }
 
-  const id = String(memberId);
-  const count = getAuditCount(entry);
   const lastClaim = claim.members.get(id);
 
   // Discord can repeat the same voice-state update; that is not a new action.
