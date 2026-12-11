@@ -1332,7 +1332,7 @@ client.on(
     const deletedEmbeds = message.embeds?.length
       ? [...message.embeds].map(serializeEmbedData)
       : (saved?.embeds || []);
-    const content = formatMessageForLog(
+    let content = formatMessageForLog(
       message.content || saved?.content || '',
       deletedEmbeds
     );
@@ -1441,7 +1441,9 @@ client.on(
                 msg.id
               ).catch(() => null);
 
-            return `• **${msg.author?.tag || saved?.authorTag || 'Unknown'}**: ${trim(msg.content || saved?.content || 'بدون نص', 180)}`;
+            const embeds = msg.embeds?.length ? [...msg.embeds].map(serializeEmbedData) : (saved?.embeds || []);
+            const messageText = formatMessageForLog(msg.content || saved?.content || '', embeds);
+            return `• **${msg.author?.tag || saved?.authorTag || 'Unknown'}**: ${trim(messageText || 'محتوى غير متاح', 260)}`;
           }
         )
       );
@@ -1473,7 +1475,9 @@ client.on(
         },
         {
           name: '🛡️ بواسطة',
-          value: await executorInfo(audit)
+          value: audit?.executor?.bot
+            ? `🤖 **بوت قام بالحذف**\n${await executorInfo(audit)}`
+            : await executorInfo(audit)
         }
       ]
     });
