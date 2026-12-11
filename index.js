@@ -4341,25 +4341,23 @@ client.on(
 
     // Cache voice-related audit entries immediately. This greatly reduces the
     // race between VoiceStateUpdate and Discord's audit-log propagation.
+    const voiceTargetId = entry.targetId || entry.target?.id;
     if (
       [
         AuditLogEvent.MemberMove,
         AuditLogEvent.MemberDisconnect,
         AuditLogEvent.MemberUpdate
       ].filter(Boolean).includes(entry.action) &&
-      (entry.targetId || entry.target?.id) &&
+      voiceTargetId &&
       (entry.executorId || entry.executor?.id)
     ) {
-      voiceAuditCache.set(
-        voiceAuditCacheKey(guild.id, entry.action, entry.targetId),
-        entry
-      );
+      const cacheKey = voiceAuditCacheKey(guild.id, entry.action, voiceTargetId);
+      voiceAuditCache.set(cacheKey, entry);
 
       setTimeout(() => {
-        const key = voiceAuditCacheKey(guild.id, entry.action, entry.targetId);
-        const current = voiceAuditCache.get(key);
+        const current = voiceAuditCache.get(cacheKey);
         if (current?.id === entry.id) {
-          voiceAuditCache.delete(key);
+          voiceAuditCache.delete(cacheKey);
         }
       }, 60000);
     }
