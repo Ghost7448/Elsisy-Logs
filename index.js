@@ -1,4 +1,5 @@
 const path = require('path');
+const fs = require('fs');
 require('dotenv').config({ path: path.join(__dirname, '.env') });
 
 const {
@@ -55,6 +56,14 @@ const client = new Client({
 });
 
 const messageCache = new Map();
+const MESSAGE_CACHE_LIMIT = 1000;
+function rememberMessage(message) {
+  if (!message?.id) return;
+  messageCache.set(message.id, message);
+  while (messageCache.size > MESSAGE_CACHE_LIMIT) {
+    messageCache.delete(messageCache.keys().next().value);
+  }
+}
 const inviteCache = new Map();
 const auditEntryCache = new Map();
 // Cache fresh voice-related audit entries so VoiceStateUpdate can resolve the real executor.
@@ -129,7 +138,9 @@ function getVoiceDisconnectBatch(
 
 // Persistent message database: deleted messages can still be recovered after cache expiry/restart.
 // Uses Node's built-in SQLite support (Node 22.5+ / Node 24+) so no native sqlite3 package is required.
-const messageDb = new DatabaseSync(path.join(__dirname, 'messages.db'));
+const databasePath = path.resolve(process.env.DB_PATH || path.join(__dirname, 'messages.db'));
+fs.mkdirSync(path.dirname(databasePath), { recursive: true });
+const messageDb = new DatabaseSync(databasePath);
 
 messageDb.exec(`
   CREATE TABLE IF NOT EXISTS messages (
@@ -427,21 +438,29 @@ function wait(ms) {
 }
 
 async function getChannel(type) {
-  const id =
-    CONFIG.channels[type] ||
-    (type === 'roles' ? CONFIG.channels.logs : null);
-
-  if (!id) return null;
-
   const guild = client.guilds.cache.get(CONFIG.logGuildId);
-
   if (!guild) return null;
 
-  const channel =
-    guild.channels.cache.get(id) ||
-    await guild.channels.fetch(id).catch(() => null);
-
-  return channel?.isTextBased() ? channel : null;
+  const channelNames = {
+    logs: '〘 Logs 〙', roles: '〘 Roles 〙',
+    voice: '〘 Voice・State 〙', bans: '〘 Bans 〙',
+    kicks: '〘 Kicks 〙', botState: '〘 Bot・State 〙'
+  };
+  const configuredId = CONFIG.channels[type];
+  if (configuredId) {
+    const byId = guild.channels.cache.get(configuredId) ||
+      await guild.channels.fetch(configuredId).catch(() => null);
+    if (byId?.isTextBased()) return byId;
+  }
+  const expectedName = channelNames[type];
+  if (expectedName) {
+    const byName = guild.channels.cache.find(channel =>
+      channel.name === expectedName && channel.isTextBased()
+    );
+    if (byName) return byName;
+  }
+  if (type === 'roles') return getChannel('logs');
+  return null;
 }
 
 async function sendLog(type, options = {}) {
@@ -1107,9 +1126,10 @@ async function findMessageDeleteAudit(
 // ============================================
 // HISTORICAL MESSAGE SYNC
 // ============================================
-// On startup, import all messages currently accessible to the bot into SQLite.
-// This lets MessageDelete recover old text, embeds, attachments and stickers
-// even after Discord's in-memory message cache has been lost.
+// Disabled by default to avoid a full API/database scan on every restart.
+// Enable with HISTORICAL_SYNC=true; HISTORICAL_SYNC_LIMIT caps each channel.
+const historicalSyncEnabled = process.env.HISTORICAL_SYNC === 'true';
+const historicalSyncLimit = Math.max(1, Number.parseInt(process.env.HISTORICAL_SYNC_LIMIT || '500', 10) || 500);
 let historicalSyncRunning = false;
 
 async function syncHistoricalMessages(guild) {
@@ -1139,11 +1159,11 @@ async function syncHistoricalMessages(guild) {
       let before;
       let channelMessages = 0;
 
-      while (true) {
+      while (channelMessages < historicalSyncLimit) {
         let batch;
         try {
           batch = await channel.messages.fetch({
-            limit: 100,
+            limit: Math.min(100, historicalSyncLimit - channelMessages),
             ...(before ? { before } : {})
           });
         } catch (error) {
@@ -1158,7 +1178,6 @@ async function syncHistoricalMessages(guild) {
           if (!message.guild || message.guild.id !== guild.id) continue;
           try {
             await saveMessageToDb(message);
-            messageCache.set(message.id, message);
             channelMessages++;
             messageCount++;
           } catch (error) {
@@ -1196,8 +1215,9 @@ client.on(
       return;
     }
 
-    // Always persist messages including bot embeds.
+    if (message.author?.bot && !CONFIG.logBotMessages) return;
     await saveMessage(message);
+    rememberMessage(message);
   }
 );
 
@@ -1354,15 +1374,10 @@ client.on(
         {
           name: '🛡️ تم الحذف بواسطة',
 
-          // لو Discord أعطانا Audit Log نستخدم الشخص الحقيقي.
-          // لو مفيش Audit Log، يبقى الرسالة اتمسحت بواسطة صاحبها.
+          // MessageDelete does not identify the deleter. Never guess based on the author.
           value: deleteExecutor
             ? userInfo(deleteExecutor)
-            : message.author
-              ? userInfo(message.author)
-              : saved?.authorId
-                ? `<@${saved.authorId}>`
-                : 'غير محدد (لا توجد عملية إدارية مطابقة)'
+            : 'غير محدد (لا توجد عملية إدارية مطابقة)'
         }
       ]
     });
@@ -1487,22 +1502,26 @@ client.on(
         .catch(() => null);
     }
 
-    const cached =
-      messageCache.get(
-        newMessage.id
-      );
-
-    const oldContent =
-      oldMessage.content ??
-      cached?.content ??
-      '';
-
-    const newContent =
-      newMessage.content ?? '';
-
-    if (
-      oldContent === newContent
-    ) {
+    const cached = messageCache.get(newMessage.id);
+    const saved = await getMessageFromDb(newMessage.id).catch(() => null);
+    const oldContent = oldMessage.partial
+      ? (saved?.content ?? cached?.content ?? '')
+      : (oldMessage.content ?? saved?.content ?? cached?.content ?? '');
+    const newContent = newMessage.content ?? '';
+    const oldAttachments = oldMessage.partial
+      ? (saved?.attachments || [])
+      : [...(oldMessage.attachments?.values?.() || [])].map(a => ({ id: a.id, name: a.name, url: a.url }));
+    const newAttachments = [...(newMessage.attachments?.values?.() || [])].map(a => ({ id: a.id, name: a.name, url: a.url }));
+    const oldEmbeds = oldMessage.partial
+      ? (saved?.embeds || [])
+      : [...(oldMessage.embeds || [])].map(e => ({ title: e.title, description: e.description, url: e.url, fields: e.fields || [] }));
+    const newEmbeds = [...(newMessage.embeds || [])].map(e => ({ title: e.title, description: e.description, url: e.url, fields: e.fields || [] }));
+    const attachmentsChanged = JSON.stringify(oldAttachments) !== JSON.stringify(newAttachments);
+    const embedsChanged = JSON.stringify(oldEmbeds) !== JSON.stringify(newEmbeds);
+    const contentChanged = oldContent !== newContent;
+    if (!contentChanged && !attachmentsChanged && !embedsChanged) {
+      await saveMessage(newMessage);
+      rememberMessage(newMessage);
       return;
     }
 
@@ -1551,6 +1570,13 @@ client.on(
             )
         },
 
+        ...(attachmentsChanged || embedsChanged ? [{
+          name: '🧩 تغييرات إضافية',
+          value: [
+            ...(attachmentsChanged ? ['تم تعديل المرفقات'] : []),
+            ...(embedsChanged ? ['تم تعديل الـ Embeds'] : [])
+          ].join('\n')
+        }] : []),
         {
           name:
             '🔗 رابط الرسالة',
@@ -1561,9 +1587,8 @@ client.on(
       ]
     });
 
-    await saveMessage(
-      newMessage
-    );
+    await saveMessage(newMessage);
+    rememberMessage(newMessage);
   }
 );
 
@@ -3165,7 +3190,7 @@ client.on(
           },
           {
             name: '🛡️ بواسطة',
-            value: await executorInfo(audit, newMember.user)
+            value: await executorInfo(audit)
           }
         ]
       });
@@ -3201,7 +3226,7 @@ client.on(
           },
           {
             name: '🛡️ بواسطة',
-            value: await executorInfo(audit, newMember.user)
+            value: await executorInfo(audit)
           }
         ]
       });
@@ -3408,21 +3433,30 @@ async function refreshInviteCache(guild) {
 }
 
 async function findUsedInvite(guild) {
-  const oldInvites =
-    inviteCache.get(
-      guild.id
-    ) || new Map();
+  const hadSnapshot = inviteCache.has(guild.id);
+  const oldInvites = inviteCache.get(guild.id) || new Map();
 
   const newInvites =
     await guild.invites
       .fetch()
       .catch(() => null);
 
-  if (!newInvites) {
+  if (!newInvites) return null;
+  if (!hadSnapshot) {
+    const initial = new Map();
+    for (const invite of newInvites.values()) {
+      initial.set(invite.code, {
+        uses: invite.uses ?? 0,
+        inviterId: invite.inviter?.id || null,
+        inviterTag: invite.inviter?.tag || null
+      });
+    }
+    inviteCache.set(guild.id, initial);
     return null;
   }
 
   let usedInvite = null;
+  let matchedCount = 0;
 
   for (
     const invite
@@ -3439,14 +3473,13 @@ async function findUsedInvite(guild) {
     const newUses =
       invite.uses ?? 0;
 
-    if (
-      newUses > oldUses
-    ) {
-      usedInvite =
-        invite;
-      break;
+    if (newUses > oldUses) {
+      usedInvite = invite;
+      matchedCount++;
     }
   }
+
+  if (matchedCount !== 1) usedInvite = null;
 
   const newCache =
     new Map();
@@ -3503,8 +3536,10 @@ client.on(
     }
 
     const sourceGuild = client.guilds.cache.get(CONFIG.sourceGuildId);
-    if (sourceGuild) {
+    if (sourceGuild && historicalSyncEnabled) {
       await syncHistoricalMessages(sourceGuild);
+    } else if (sourceGuild) {
+      console.log('[Elsisy] Historical sync disabled. Set HISTORICAL_SYNC=true to enable it.');
     }
   }
 );
@@ -3668,17 +3703,15 @@ client.on(
         .catch(() => null);
 
     if (invites) {
-      inviteCache.set(
-        invite.guild.id,
-        new Map(
-          invites.map(
-            i => [
-              i.code,
-              i.uses
-            ]
-          )
-        )
-      );
+      const map = new Map();
+      for (const item of invites.values()) {
+        map.set(item.code, {
+          uses: item.uses ?? 0,
+          inviterId: item.inviter?.id || null,
+          inviterTag: item.inviter?.tag || null
+        });
+      }
+      inviteCache.set(invite.guild.id, map);
     }
 
     await sendLog('logs', {
@@ -3753,15 +3786,8 @@ client.on(
     }
 
     let audit = null;
-
-    /*
-     * Discord ممكن يسجل InviteDelete في Audit Log
-     * بعد ما يوصل Event للـ Bot.
-     *
-     * لذلك بنعمل عدة محاولات، والأهم:
-     * ما نعتمدش فقط على targetId لأن Discord
-     * ممكن يرجعه بشكل مختلف/غير متوقع.
-     */
+    // Only accept an Audit Log entry matching this exact invite code.
+    // Never attribute this deletion to an unrelated, merely recent entry.
 
     for (let attempt = 0; attempt < 20; attempt++) {
       try {
@@ -3792,13 +3818,9 @@ client.on(
               return false;
             }
 
-            return true;
+            return String(entry.targetId || '') === String(invite.code);
           })
-          .sort(
-            (a, b) =>
-              b.createdTimestamp -
-              a.createdTimestamp
-          );
+          .sort((a, b) => b.createdTimestamp - a.createdTimestamp);
 
         if (entries.length) {
 
@@ -3819,20 +3841,7 @@ client.on(
               );
             });
 
-          if (exactMatch) {
-            audit = exactMatch;
-          } else {
-
-            /*
-             * لو Discord لم يرسل targetId بالشكل المتوقع،
-             * نستخدم أحدث InviteDelete Audit Log.
-             *
-             * ده مهم لأن Discord أحياناً يكون عنده
-             * Audit Log صحيح لكن targetId لا يطابق
-             * invite.code.
-             */
-            audit = entries[0];
-          }
+          if (exactMatch) audit = exactMatch;
 
           if (audit) {
             break;
@@ -3853,6 +3862,8 @@ client.on(
     // ============================================
     // GET REAL EXECUTOR
     // ============================================
+
+    inviteCache.get(invite.guild.id)?.delete(invite.code);
 
     let executor = null;
 
