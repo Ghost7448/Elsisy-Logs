@@ -41,6 +41,8 @@ const client = new Client({
     GatewayIntentBits.Guilds,
     GatewayIntentBits.GuildMembers,
     GatewayIntentBits.GuildModeration,
+    GatewayIntentBits.AutoModerationConfiguration,
+    GatewayIntentBits.AutoModerationExecution,
     GatewayIntentBits.GuildMessages,
     GatewayIntentBits.MessageContent,
     GatewayIntentBits.GuildMessageReactions,
@@ -3200,8 +3202,8 @@ client.on(Events.AutoModerationActionExecution, async execution => {
     color: COLORS.danger,
     thumbnail: user?.displayAvatarURL?.(),
     fields: [
-      { name: '👤 العضو', value: user ? targetUserInfo(user) : `<@${userId}>\n\\`${userId}\\`` },
-      { name: '📝 السبب', value: `قاعدة AutoMod: **${ruleName}**\nالكلمة المطابقة: **${matchedKeyword}**\nالنص المطابق: **${matchedContent}**` },
+      { name: '👤 العضو', value: user ? targetUserInfo(user) : '<@' + userId + '>\n' + userId },
+      { name: '📝 السبب', value: ['قاعدة AutoMod: **' + ruleName + '**', 'الكلمة المطابقة: **' + matchedKeyword + '**', 'النص المطابق: **' + matchedContent + '**'].join('\n') },
       { name: '⏱️ المدة', value: durationText },
       { name: '🛡️ بواسطة', value: '🤖 Discord AutoMod' }
     ]
