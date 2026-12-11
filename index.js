@@ -1144,9 +1144,7 @@ async function completePendingVoiceDisconnect(pending, audit = null) {
       fields: [
         { name: '👤 العضو', value: userInfo(pending.user) },
         { name: '📍 الروم اللي اتفصل منه', value: pending.channelText },
-        { name: '🛡️ المسؤول عن الفصل', value: executor ? userInfo(executor) : '<@' + executorId + '>' },
-        { name: '📋 مصدر التأكيد', value: 'Discord Audit Log • Member Disconnect' },
-        { name: '👥 عدد الأعضاء في نفس العملية', value: String(getAuditCount(audit)) }
+        { name: '🛡️ المسؤول عن الفصل', value: executor ? userInfo(executor) : '<@' + executorId + '>' }
       ]
     });
     console.log('[VOICE] Confirmed admin disconnect', {
