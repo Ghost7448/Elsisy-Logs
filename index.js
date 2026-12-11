@@ -966,7 +966,7 @@ function claimVoiceAuditEntry(guild, entry, memberId) {
   return true;
 }
 
-async function findVoiceAudit(guild, type, memberId, channelId, maxAge = 30000) {
+async function findVoiceAudit(guild, type, memberId, channelId, maxAge = 30000, memberUser = null) {
   if (!guild || !memberId) return null;
 
   const types = Array.isArray(type) ? type : [type];
@@ -980,13 +980,51 @@ async function findVoiceAudit(guild, type, memberId, channelId, maxAge = 30000) 
     // A member cannot be treated as the administrator who moved/disconnected themself.
     if (String(executorId) === wantedMemberId) return false;
 
-    const rawTargetId = entry.targetId || entry.target?.id;
+    const rawTargetId = entry.targetId || entry.target?.id || null;
     const targetId = rawTargetId ? String(rawTargetId) : null;
+    const target = entry.target;
+    const targetNames = [
+      typeof target === 'string' ? target : null,
+      target?.username,
+      target?.user?.username,
+      target?.tag,
+      target?.user?.tag,
+      target?.globalName,
+      target?.user?.globalName,
+      target?.displayName,
+      target?.user?.displayName,
+      target?.name
+    ].filter(Boolean).map(value => String(value).trim().toLowerCase());
+    const memberNames = [
+      memberUser?.username,
+      memberUser?.tag,
+      memberUser?.globalName,
+      memberUser?.displayName,
+      memberUser?.user?.username,
+      memberUser?.user?.tag,
+      memberUser?.user?.globalName,
+      memberUser?.user?.displayName
+    ].filter(Boolean).map(value => String(value).trim().toLowerCase());
+    const rawTargetName = targetId && !/^\\d{17,20}$/.test(targetId)
+      ? targetId.trim().toLowerCase()
+      : null;
+    const usernameMatch = memberNames.some(name =>
+      targetNames.includes(name) || (rawTargetName && rawTargetName === name)
+    );
+    const hasSnowflakeTarget = Boolean(targetId && /^\\d{17,20}$/.test(targetId));
+
     const auditChannelId = getAuditChannelId(entry);
+
+    // Prefer Discord's immutable user ID whenever it is available. Some
+    // audit-log payloads expose the affected account by username instead.
+    if (hasSnowflakeTarget) {
+      if (targetId !== wantedMemberId) return false;
+    } else if (!usernameMatch) {
+      return false;
+    }
 
     // Never attribute an action by channel alone: a nearby action against
     // another member must not be mistaken for this member's disconnect/move.
-    if (!targetId || targetId !== wantedMemberId) return false;
     // When Discord includes the affected voice channel, require it to match.
     if (auditChannelId && channelId && String(auditChannelId) !== wantedChannelId) return false;
 
@@ -1873,7 +1911,7 @@ client.on(
 if (disconnected) {
   // Only an exact MemberDisconnect audit entry for this member can produce
   // VOICE DISCONNECT. Channel-only or unrelated audit entries are never used.
-  const audit = await findVoiceAudit(guild, AuditLogEvent.MemberDisconnect, user.id, oldState.channelId, 12000);
+  const audit = await findVoiceAudit(guild, AuditLogEvent.MemberDisconnect, user.id, oldState.channelId, 12000, user);
   const executorId = audit?.executorId || audit?.executor?.id || null;
   if (executorId && executorId !== user.id) {
     const executor = audit.executor || await client.users.fetch(executorId).catch(() => null);
