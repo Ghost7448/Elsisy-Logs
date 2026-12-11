@@ -496,35 +496,6 @@ function targetUserInfo(memberOrUser) {
   return `<@${user.id}>\n\`${user.id}\``;
 }
 
-function formatTimeoutDuration(milliseconds) {
-  if (!Number.isFinite(milliseconds) || milliseconds <= 0) return 'أقل من دقيقة';
-
-  // Round up to a full minute so the displayed duration does not lose
-  // a minute because a few milliseconds passed while the event was handled.
-  let minutes = Math.ceil(milliseconds / 60000);
-  const totalMinutes = minutes;
-  const days = Math.floor(minutes / (24 * 60));
-
-  if (days >= 30 && days % 30 === 0) {
-    const months = days / 30;
-    return months + (months === 1 ? 'month' : 'months');
-  }
-
-  if (days >= 7 && days % 7 === 0) {
-    const weeks = days / 7;
-    return weeks + (weeks === 1 ? 'week' : 'weeks');
-  }
-
-  if (days >= 1) return days + 'day';
-
-  const hours = Math.floor(minutes / 60);
-  minutes %= 60;
-  if (hours && minutes) return hours + 'h ' + minutes + 'min';
-  if (hours) return hours + 'h';
-  if (totalMinutes > 0) return totalMinutes + 'min';
-  return 'أقل من دقيقة';
-}
-
 function wait(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
@@ -3532,8 +3503,7 @@ client.on(Events.AutoModerationActionExecution, async execution => {
     : 'غير متاح';
   const durationSeconds = execution.action?.metadata?.durationSeconds;
   const durationText = Number.isFinite(durationSeconds)
-    ? formatTimeoutDuration(durationSeconds * 1000) +
-      '\\n' + `<t:${Math.floor(Date.now() / 1000) + durationSeconds}:R>`
+    ? `<t:${Math.floor(Date.now() / 1000) + durationSeconds}:R> (${durationSeconds} ثانية)`
     : 'غير متاحة من Discord';
 
   const logged = await sendLog('timeouts', {
@@ -3635,7 +3605,7 @@ client.on(
             thumbnail: newMember.user.displayAvatarURL(),
             fields: [
               { name: '👤 العضو', value: memberInfo(newMember) },
-              { name: '⏱️ المدة', value: newTimeout ? formatTimeoutDuration(newTimeout - Date.now()) + '\\n' + '<t:' + Math.floor(newTimeout / 1000) + ':F>' : 'تم الإلغاء' },
+              { name: '⏱️ المدة', value: newTimeout ? '<t:' + Math.floor(newTimeout / 1000) + ':F>' : 'تم الإلغاء' },
               { name: '📝 السبب', value: audit.reason?.trim() || 'لم يتم تحديد سبب' },
               { name: '🛡️ بواسطة', value: await executorInfo(audit) }
             ]
