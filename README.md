@@ -20,6 +20,7 @@ You can either:
   - 〘 Bans 〙
   - 〘 Kicks 〙
   - 〘 Bot・State 〙 (optional)
+  - 〘 Timeouts 〙 (optional; dedicated timeout and AutoMod timeout logs)
 
 ## 3) Discord Developer Portal
 Enable these Privileged Gateway Intents:
