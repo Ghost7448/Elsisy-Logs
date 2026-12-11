@@ -1005,13 +1005,13 @@ async function findVoiceAudit(guild, type, memberId, channelId, maxAge = 30000, 
       memberUser?.user?.globalName,
       memberUser?.user?.displayName
     ].filter(Boolean).map(value => String(value).trim().toLowerCase());
-    const rawTargetName = targetId && !/^\\d{17,20}$/.test(targetId)
+    const rawTargetName = targetId && !/^\d{17,20}$/.test(targetId)
       ? targetId.trim().toLowerCase()
       : null;
     const usernameMatch = memberNames.some(name =>
       targetNames.includes(name) || (rawTargetName && rawTargetName === name)
     );
-    const hasSnowflakeTarget = Boolean(targetId && /^\\d{17,20}$/.test(targetId));
+    const hasSnowflakeTarget = Boolean(targetId && /^\d{17,20}$/.test(targetId));
 
     const auditChannelId = getAuditChannelId(entry);
 
