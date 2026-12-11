@@ -1490,6 +1490,8 @@ client.on(
       return;
     }
 
+    const oldWasPartial = oldMessage.partial;
+
     if (oldMessage.partial) {
       await oldMessage
         .fetch()
@@ -1504,18 +1506,18 @@ client.on(
 
     const cached = messageCache.get(newMessage.id);
     const saved = await getMessageFromDb(newMessage.id).catch(() => null);
-    const oldContent = oldMessage.partial
+    const oldContent = oldWasPartial
       ? (saved?.content ?? cached?.content ?? '')
       : (oldMessage.content ?? saved?.content ?? cached?.content ?? '');
     const newContent = newMessage.content ?? '';
-    const oldAttachments = oldMessage.partial
-      ? (saved?.attachments || [])
-      : [...(oldMessage.attachments?.values?.() || [])].map(a => ({ id: a.id, name: a.name, url: a.url }));
-    const newAttachments = [...(newMessage.attachments?.values?.() || [])].map(a => ({ id: a.id, name: a.name, url: a.url }));
-    const oldEmbeds = oldMessage.partial
+    const oldAttachments = oldWasPartial
+      ? (saved?.attachments || []).map(a => ({ id: a.id, name: a.name, url: a.url, proxyURL: a.proxyURL, contentType: a.contentType, size: a.size, width: a.width, height: a.height, spoiler: a.spoiler }))
+      : [...(oldMessage.attachments?.values?.() || [])].map(a => ({ id: a.id, name: a.name, url: a.url, proxyURL: a.proxyURL, contentType: a.contentType, size: a.size, width: a.width, height: a.height, spoiler: a.spoiler }));
+    const newAttachments = [...(newMessage.attachments?.values?.() || [])].map(a => ({ id: a.id, name: a.name, url: a.url, proxyURL: a.proxyURL, contentType: a.contentType, size: a.size, width: a.width, height: a.height, spoiler: a.spoiler }));
+    const oldEmbeds = oldWasPartial
       ? (saved?.embeds || [])
-      : [...(oldMessage.embeds || [])].map(e => ({ title: e.title, description: e.description, url: e.url, fields: e.fields || [] }));
-    const newEmbeds = [...(newMessage.embeds || [])].map(e => ({ title: e.title, description: e.description, url: e.url, fields: e.fields || [] }));
+      : [...(oldMessage.embeds || [])].map(e => ({ title: e.title, description: e.description, url: e.url, fields: (e.fields || []).map(f => ({ name: f.name, value: f.value, inline: f.inline })), author: e.author ? { name: e.author.name, url: e.author.url, iconURL: e.author.iconURL } : null, footer: e.footer ? { text: e.footer.text, iconURL: e.footer.iconURL } : null }));
+    const newEmbeds = [...(newMessage.embeds || [])].map(e => ({ title: e.title, description: e.description, url: e.url, fields: (e.fields || []).map(f => ({ name: f.name, value: f.value, inline: f.inline })), author: e.author ? { name: e.author.name, url: e.author.url, iconURL: e.author.iconURL } : null, footer: e.footer ? { text: e.footer.text, iconURL: e.footer.iconURL } : null }));
     const attachmentsChanged = JSON.stringify(oldAttachments) !== JSON.stringify(newAttachments);
     const embedsChanged = JSON.stringify(oldEmbeds) !== JSON.stringify(newEmbeds);
     const contentChanged = oldContent !== newContent;
