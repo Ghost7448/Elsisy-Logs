@@ -1400,10 +1400,15 @@ client.on(
         {
           name: '🛡️ تم الحذف بواسطة',
 
-          // MessageDelete does not identify the deleter. Never guess based on the author.
+          // Discord does not provide an Audit Log entry for ordinary self-deletions.
+          // If no moderator entry exists, show the author as the likely self-deleter.
           value: deleteExecutor
             ? `${deleteExecutor.bot ? '🤖 **بوت قام بالحذف**\n' : ''}${userInfo(deleteExecutor)}`
-            : 'غير محدد (لا توجد عملية إدارية مطابقة)'
+            : message.author
+              ? `${userInfo(message.author)} **(حذف ذاتي - غير مؤكد من Discord)**`
+              : saved?.authorId
+                ? `<@${saved.authorId}> **(حذف ذاتي - غير مؤكد من Discord)**`
+                : 'غير محدد (لا توجد عملية إدارية مطابقة)'
         }
       ]
     });
@@ -1837,11 +1842,12 @@ if (disconnected) {
     AuditLogEvent.MemberDisconnect,
     user.id,
     oldState.channelId,
-    15000
+    30000
   );
 
-  if (audit?.executorId) {
-    const executor = audit.executor || await client.users.fetch(audit.executorId).catch(() => null);
+  const disconnectExecutorId = audit?.executorId || audit?.executor?.id;
+  if (disconnectExecutorId) {
+    const executor = audit.executor || await client.users.fetch(disconnectExecutorId).catch(() => null);
 
     await sendLog('voice', {
       title: '📤 VOICE DISCONNECT',
@@ -1856,7 +1862,7 @@ if (disconnected) {
         },
         {
           name: '🛡️ بواسطة',
-          value: executor ? userInfo(executor) : `<@${audit.executorId}>`
+          value: executor ? userInfo(executor) : `<@${disconnectExecutorId}>`
         },
         {
           name: '🔢 عدد الـ Actions',
