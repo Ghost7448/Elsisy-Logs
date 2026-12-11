@@ -23,6 +23,8 @@ You can either:
   - 〘 Timeouts 〙 (optional; dedicated timeout and AutoMod timeout logs)
 
 ## 3) Discord Developer Portal
+
+The bot requests the Auto Moderation Configuration and Execution gateway intents in code.
 Enable these Privileged Gateway Intents:
 - SERVER MEMBERS INTENT
 - MESSAGE CONTENT INTENT
