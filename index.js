@@ -1017,12 +1017,21 @@ async function findVoiceAudit(guild, type, memberId, channelId, maxAge = 30000, 
 
     const auditChannelId = getAuditChannelId(entry);
 
+    // Discord sends target_id: null for MemberMove / MemberDisconnect, so the
+    // affected member is not in the payload at all. Their identity comes from
+    // the extra.count budget below instead of a target match.
+    const hasTargetIdentity =
+      entry.action !== AuditLogEvent.MemberDisconnect &&
+      entry.action !== AuditLogEvent.MemberMove;
+
     // Prefer Discord's immutable user ID whenever it is available. Some
     // audit-log payloads expose the affected account by username instead.
-    if (hasSnowflakeTarget) {
-      if (targetId !== wantedMemberId) return false;
-    } else if (!usernameMatch) {
-      return false;
+    if (hasTargetIdentity) {
+      if (hasSnowflakeTarget) {
+        if (targetId !== wantedMemberId) return false;
+      } else if (!usernameMatch) {
+        return false;
+      }
     }
 
     // For MemberMove, Discord supplies the destination channel and it must match.
@@ -2105,7 +2114,7 @@ if (disconnected) {
     AuditLogEvent.MemberDisconnect,
     user.id,
     oldState.channelId,
-    30000,
+    10000,
     user
   );
   if (audit) {
