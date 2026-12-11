@@ -2192,6 +2192,12 @@ if (disconnected) {
       // mute/deaf/video changes in the same VoiceStateUpdate.
     }
 
+    // A member who is already muted or deafened keeps that state when they join a
+    // voice channel, and Discord can report it in the same VoiceStateUpdate as the
+    // join (the cached old state is empty for a member's first voice update). Only
+    // a real mute/deafen change while the member is already in voice is logged.
+    const inVoice = Boolean(oldState.channelId && newState.channelId);
+
     // ------------------------------
     // SERVER-SIDE VOICE ACTIONS
     // ------------------------------
@@ -2203,6 +2209,7 @@ if (disconnected) {
 
     const changedAdminKeys = adminChanges
       .filter(([key]) => oldState[key] !== newState[key])
+      .filter(([key]) => inVoice || (key !== 'serverMute' && key !== 'serverDeaf'))
       .map(([key]) => key);
 
     if (changedAdminKeys.length) {
@@ -2221,6 +2228,9 @@ if (disconnected) {
 
       for (const [key, auditKey, title, description] of adminChanges) {
         if (oldState[key] === newState[key]) continue;
+
+        // Joining a channel while already server-muted/deafened is not a change.
+        if (!inVoice && (key === 'serverMute' || key === 'serverDeaf')) continue;
 
         // For server-side actions, do NOT send a log without an identified
         // executor. This prevents false staff attribution.
@@ -2264,6 +2274,9 @@ if (disconnected) {
 
     for (const [key, title, description, color] of selfChanges) {
       if (Boolean(oldState[key]) === Boolean(newState[key])) continue;
+
+      // Joining a channel while already self-muted/deafened is not a change.
+      if (!inVoice && (key === 'selfMute' || key === 'selfDeaf')) continue;
 
       await sendLog('voice', {
         title,
