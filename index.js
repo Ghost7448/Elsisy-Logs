@@ -1536,7 +1536,20 @@ client.on(
     const attachmentsChanged = JSON.stringify(oldAttachments) !== JSON.stringify(newAttachments);
     const embedsChanged = JSON.stringify(oldEmbeds) !== JSON.stringify(newEmbeds);
     const contentChanged = oldContent !== newContent;
-    if (!contentChanged && !attachmentsChanged && !embedsChanged) {
+
+    // Many utility/status bots refresh embeds repeatedly (timestamps, counters,
+    // live status, etc.). Keep the latest snapshot, but do not flood the log
+    // channel when a bot changes only its embed payload.
+    const botEmbedRefreshOnly =
+      Boolean(newMessage.author?.bot) &&
+      embedsChanged &&
+      !contentChanged &&
+      !attachmentsChanged;
+
+    if (
+      (!contentChanged && !attachmentsChanged && !embedsChanged) ||
+      botEmbedRefreshOnly
+    ) {
       await saveMessage(newMessage);
       rememberMessage(newMessage);
       return;
