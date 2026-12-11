@@ -3579,44 +3579,44 @@ client.on(
         ['nick', 'nickname']
       );
 
-      // The audit entry carries the authoritative before/after pair. The cached
-      // oldMember can hold an older name when the bot missed an earlier change, so
-      // prefer what Discord recorded for this change.
-      const nickChange = (audit?.changes || []).find(change =>
-        change.key === 'nick' || change.key === 'nickname'
-      );
-      const oldNickname = nickChange && 'old' in nickChange
-        ? nickChange.old
-        : oldMember.nickname;
-      const newNickname = nickChange && 'new' in nickChange
-        ? nickChange.new
-        : newMember.nickname;
+      // A member renaming themself leaves no audit entry. Without one there is
+      // nobody to attribute the change to, so that change is not logged at all.
+      if (audit?.executorId || audit?.executor?.id) {
+        // The audit entry carries the authoritative before/after pair. The cached
+        // oldMember can hold an older name when the bot missed an earlier change, so
+        // prefer what Discord recorded for this change.
+        const nickChange = (audit.changes || []).find(change =>
+          change.key === 'nick' || change.key === 'nickname'
+        );
+        const oldNickname = nickChange && 'old' in nickChange
+          ? nickChange.old
+          : oldMember.nickname;
+        const newNickname = nickChange && 'new' in nickChange
+          ? nickChange.new
+          : newMember.nickname;
 
-      await sendLog('logs', {
-        title: '✏️ NICKNAME UPDATED',
-        description: '**تم تغيير اسم العضو داخل السيرفر**',
-        color: COLORS.warning,
-        thumbnail: newMember.user.displayAvatarURL(),
-        fields: [
-          { name: '👤 العضو', value: memberInfo(newMember) },
-          {
-            name: '⬅️ الاسم القديم',
-            value: oldNickname || oldMember.user.username
-          },
-          {
-            name: '➡️ الاسم الجديد',
-            value: newNickname || newMember.user.username
-          },
-          {
-            name: '🛡️ بواسطة',
-            // Discord writes no audit entry when a member renames themself, so an
-            // absent entry means a self change far more often than a missed one.
-            value: audit?.executorId || audit?.executor?.id
-              ? await executorInfo(audit)
-              : `${userInfo(newMember.user)} **(تغيير ذاتي - غير مؤكد من Discord)**`
-          }
-        ]
-      });
+        await sendLog('logs', {
+          title: '✏️ NICKNAME UPDATED',
+          description: '**تم تغيير اسم العضو داخل السيرفر**',
+          color: COLORS.warning,
+          thumbnail: newMember.user.displayAvatarURL(),
+          fields: [
+            { name: '👤 العضو', value: memberInfo(newMember) },
+            {
+              name: '⬅️ الاسم القديم',
+              value: oldNickname || oldMember.user.username
+            },
+            {
+              name: '➡️ الاسم الجديد',
+              value: newNickname || newMember.user.username
+            },
+            {
+              name: '🛡️ بواسطة',
+              value: await executorInfo(audit)
+            }
+          ]
+        });
+      }
     }
 
     // Timeout changes
