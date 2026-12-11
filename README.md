@@ -31,6 +31,7 @@ Enable these Privileged Gateway Intents:
 ## 4) Bot permissions
 On the main server:
 - View Audit Log
+- Manage Server (required to receive AutoMod action-execution events)
 - View Channels
 - Read Message History
 
