@@ -1181,10 +1181,9 @@ async function findMessageDeleteAudit(
 // ============================================
 // HISTORICAL MESSAGE SYNC
 // ============================================
-// Disabled by default to avoid a full API/database scan on every restart.
-// Enable with HISTORICAL_SYNC=true; HISTORICAL_SYNC_LIMIT caps each channel.
-const historicalSyncEnabled = process.env.HISTORICAL_SYNC === 'true';
-const historicalSyncLimit = Math.max(1, Number.parseInt(process.env.HISTORICAL_SYNC_LIMIT || '500', 10) || 500);
+// Import the complete readable message history on every startup.
+// Discord returns up to 100 messages per request; pagination continues until
+// the channel history is exhausted. Existing rows are updated safely by message ID.
 let historicalSyncRunning = false;
 
 async function syncHistoricalMessages(guild) {
@@ -1192,6 +1191,11 @@ async function syncHistoricalMessages(guild) {
   historicalSyncRunning = true;
 
   try {
+    // Refresh the channel list so newly-created channels are included.
+    await guild.channels.fetch().catch(error => {
+      console.warn('[Elsisy] Could not refresh guild channels:', error.message);
+    });
+
     const channels = [...guild.channels.cache.values()]
       .filter(channel => {
         try {
@@ -1206,29 +1210,32 @@ async function syncHistoricalMessages(guild) {
 
     let channelCount = 0;
     let messageCount = 0;
+    let failedChannels = 0;
 
-    console.log(`[Elsisy] Historical message sync started: ${channels.length} text channels.`);
+    console.log(`[Elsisy] Full historical message sync started: ${channels.length} text channels.`);
 
     for (const channel of channels) {
       channelCount++;
       let before;
       let channelMessages = 0;
+      let channelFailed = false;
 
-      while (channelMessages < historicalSyncLimit) {
+      while (true) {
         let batch;
         try {
           batch = await channel.messages.fetch({
-            limit: Math.min(100, historicalSyncLimit - channelMessages),
+            limit: 100,
             ...(before ? { before } : {})
           });
         } catch (error) {
+          channelFailed = true;
           console.warn(`[Elsisy] Could not sync #${channel.name || channel.id}: ${error.message}`);
           break;
         }
 
         if (!batch?.size) break;
 
-        // Oldest -> newest makes DB timestamps easier to follow.
+        // Save every message in the page. The database upsert prevents duplicates.
         for (const message of [...batch.values()].reverse()) {
           if (!message.guild || message.guild.id !== guild.id) continue;
           try {
@@ -1236,6 +1243,7 @@ async function syncHistoricalMessages(guild) {
             channelMessages++;
             messageCount++;
           } catch (error) {
+            channelFailed = true;
             console.warn(`[Elsisy] Failed to save message ${message.id}: ${error.message}`);
           }
         }
@@ -1243,12 +1251,16 @@ async function syncHistoricalMessages(guild) {
         const oldest = batch.last();
         if (!oldest || batch.size < 100) break;
         before = oldest.id;
+
+        // Small pause between pages; discord.js also applies Discord's rate limits.
+        await wait(150);
       }
 
+      if (channelFailed) failedChannels++;
       console.log(`[Elsisy] Synced #${channel.name || channel.id}: ${channelMessages} messages (${channelCount}/${channels.length}).`);
     }
 
-    console.log(`[Elsisy] Historical message sync completed: ${messageCount} messages across ${channelCount} channels.`);
+    console.log(`[Elsisy] Full historical sync completed: ${messageCount} messages across ${channelCount} channels; ${failedChannels} channel(s) had errors.`);
   } catch (error) {
     console.error('[Elsisy] Historical message sync failed:', error);
   } finally {
@@ -1270,7 +1282,9 @@ client.on(
       return;
     }
 
-    if (message.author?.bot && !CONFIG.logBotMessages) return;
+    // Always persist every new guild message, including bot messages.
+    // LOG_BOT_MESSAGES controls whether bot messages are shown in log embeds,
+    // not whether their contents are backed up for later deletion recovery.
     await saveMessage(message);
     rememberMessage(message);
   }
@@ -3656,10 +3670,8 @@ client.on(
     }
 
     const sourceGuild = client.guilds.cache.get(CONFIG.sourceGuildId);
-    if (sourceGuild && historicalSyncEnabled) {
+    if (sourceGuild) {
       await syncHistoricalMessages(sourceGuild);
-    } else if (sourceGuild) {
-      console.log('[Elsisy] Historical sync disabled. Set HISTORICAL_SYNC=true to enable it.');
     }
   }
 );
