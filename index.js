@@ -945,12 +945,11 @@ async function findVoiceAudit(guild, type, memberId, channelId, maxAge = 15000) 
     const targetId = entry.targetId ? String(entry.targetId) : null;
     const auditChannelId = getAuditChannelId(entry);
 
-    // Exact target is the strongest match. If target_id is absent, require
-    // the exact affected voice channel and an available count slot.
+    // An exact target member match is authoritative for disconnect/move.
+    // Discord may report a different or missing channel in the audit entry,
+    // so only use the channel as a fallback when target_id is unavailable.
     if (targetId && targetId !== wantedMemberId) return false;
     if (!targetId && (!auditChannelId || String(auditChannelId) !== wantedChannelId)) return false;
-
-    if (auditChannelId && String(auditChannelId) !== wantedChannelId) return false;
 
     const assignments = voiceAuditAssignments.get(`${guild.id}:${entry.id}`);
     if (assignments?.has(wantedMemberId)) return true;
