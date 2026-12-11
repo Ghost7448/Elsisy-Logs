@@ -443,16 +443,24 @@ function code(text, max = 900) {
 }
 
 // Timeout lengths read best in one unit: 59min, 2h, 13day, 2weeks, 1month.
+// The length is measured from the moment the update arrived and rounded, not
+// floored: a few seconds of latency would otherwise report a 1 minute timeout as
+// 57s and a 1 day timeout as 23h.
+const DURATION_TOLERANCE = 10000;
+
 function formatDuration(ms) {
   const total = Math.max(0, Number(ms) || 0);
-  const minutes = Math.floor(total / 60000);
-  if (minutes < 1) return `${Math.max(1, Math.round(total / 1000))}s`;
+  const scaled = total + DURATION_TOLERANCE;
+
+  if (scaled < 60000) return `${Math.max(1, Math.round(total / 1000))}s`;
+
+  const minutes = Math.round(scaled / 60000);
   if (minutes < 60) return `${minutes}min`;
 
-  const hours = Math.floor(minutes / 60);
+  const hours = Math.round(scaled / 3600000);
   if (hours < 24) return `${hours}h`;
 
-  const days = Math.floor(hours / 24);
+  const days = Math.round(scaled / 86400000);
   if (days < 28) {
     // Weeks only when the length is whole weeks, otherwise keep the days.
     if (days >= 7 && days % 7 === 0) {
@@ -462,8 +470,8 @@ function formatDuration(ms) {
     return `${days}day`;
   }
 
-  const months = Math.floor(days / 30);
-  return months <= 1 ? '1month' : `${months}months`;
+  const months = Math.max(1, Math.round(days / 30));
+  return months === 1 ? '1month' : `${months}months`;
 }
 
 function userInfo(user) {
@@ -3569,6 +3577,10 @@ client.on(
       return;
     }
 
+    // The moment the update reached us, before the audit lookups delay this handler.
+    // The timeout length is measured from here so the log does not shrink while it waits.
+    const memberUpdatedAt = Date.now();
+
     // Nickname changes
     if (oldMember.nickname !== newMember.nickname) {
       const audit = await findAudit(
@@ -3646,7 +3658,7 @@ client.on(
             thumbnail: newMember.user.displayAvatarURL(),
             fields: [
               { name: '👤 العضو', value: memberInfo(newMember) },
-              { name: '⏱️ المدة', value: newTimeout ? formatDuration(newTimeout - Date.now()) : 'تم الإلغاء' },
+              { name: '⏱️ المدة', value: newTimeout ? formatDuration(newTimeout - memberUpdatedAt) : 'تم الإلغاء' },
               { name: '📝 السبب', value: audit.reason?.trim() || 'لم يتم تحديد سبب' },
               { name: '🛡️ بواسطة', value: await executorInfo(audit) }
             ]
