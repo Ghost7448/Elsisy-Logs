@@ -3181,12 +3181,14 @@ client.on(Events.AutoModerationActionExecution, async execution => {
     if (expiry && expiry <= Date.now()) autoModTimeoutCache.delete(cacheKey);
   }, 11000);
 
-  const user = await client.users.fetch(userId).catch(() => null);
+  const user = execution.user || await client.users.fetch(userId).catch(() => null);
   const ruleName =
-    execution.rule?.name ||
-    execution.ruleName ||
+    execution.autoModerationRule?.name ||
     (execution.ruleId ? `Rule ID: ${execution.ruleId}` : 'قاعدة AutoMod غير معروفة');
   const matchedKeyword = execution.matchedKeyword || 'غير متاح';
+  const matchedContent = execution.matchedContent
+    ? execution.matchedContent.slice(0, 150)
+    : 'غير متاح';
   const durationSeconds = execution.action?.metadata?.durationSeconds;
   const durationText = Number.isFinite(durationSeconds)
     ? `<t:${Math.floor(Date.now() / 1000) + durationSeconds}:R> (${durationSeconds} ثانية)`
@@ -3199,7 +3201,7 @@ client.on(Events.AutoModerationActionExecution, async execution => {
     thumbnail: user?.displayAvatarURL?.(),
     fields: [
       { name: '👤 العضو', value: user ? targetUserInfo(user) : `<@${userId}>\n\\`${userId}\\`` },
-      { name: '📝 السبب', value: `مخالفة قاعدة AutoMod: **${ruleName}**\nالكلمة المطابقة: **${matchedKeyword}**` },
+      { name: '📝 السبب', value: `قاعدة AutoMod: **${ruleName}**\nالكلمة المطابقة: **${matchedKeyword}**\nالنص المطابق: **${matchedContent}**` },
       { name: '⏱️ المدة', value: durationText },
       { name: '🛡️ بواسطة', value: '🤖 Discord AutoMod' }
     ]
