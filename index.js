@@ -22,7 +22,7 @@ const CONFIG = {
   token: process.env.TOKEN?.trim(),
   sourceGuildId: process.env.SOURCE_GUILD_ID?.trim(),
   logGuildId: process.env.LOG_GUILD_ID,
-  footerIcon: 'https://i.postimg.cc/3NFQtSgw/file-00000000c48482108055de13c293011d.png',
+  footerIcon: 'https://cdn.discordapp.com/attachments/1469082883498184899/1581067920535191713/discord_server_icon_warrior_v2.gif?ex=6b1dc3bf&is=6b1c723f&hm=4723c08fee0bfb0f7349c6e5fd669043dca38a40bbd0f45ea3957f1f7afb706c&',
   logBotMessages: process.env.LOG_BOT_MESSAGES === 'true',
 
   channels: {
