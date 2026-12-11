@@ -1621,69 +1621,133 @@ client.on(
 client.on(
   Events.MessageDeleteBulk,
   async messages => {
-    const eligibleMessages = messages.filter(message =>
-      CONFIG.logBotMessages || !message.author?.bot
-    );
-    const first = eligibleMessages.first();
+    const deletedAt = Date.now();
+    const allMessages = [...messages.values()];
+    const first = allMessages[0];
+    const guild = first?.guild;
+    const channelId = first?.channelId;
 
-    if (
-      !first?.guild ||
-      !isSource(first.guild)
-    ) {
+    if (!guild || !isSource(guild) || !channelId || !allMessages.length) {
       return;
     }
 
-    const rows =
-      await Promise.all(
-        eligibleMessages.map(
-          async msg => {
-            const saved =
-              messageCache.get(
-                msg.id
-              ) ||
-              await getMessageFromDb(
-                msg.id
-              ).catch(() => null);
+    // A purge is a moderation event in its own right. Always log it,
+    // regardless of LOG_BOT_MESSAGES or whether deleted messages are partial.
+    const channel =
+      guild.channels.cache.get(channelId) ||
+      first.channel ||
+      null;
 
-            const embeds = msg.embeds?.length ? [...msg.embeds].map(serializeEmbedData) : (saved?.embeds || []);
-            const messageText = formatMessageForLog(msg.content || saved?.content || '', embeds);
-            return `• **${msg.author?.tag || saved?.authorTag || 'Unknown'}**: ${trim(messageText || 'محتوى غير متاح', 260)}`;
-          }
-        )
-      );
+    const recovered = await Promise.all(
+      allMessages.map(async msg => {
+        const saved =
+          messageCache.get(msg.id) ||
+          await getMessageFromDb(msg.id).catch(() => null);
 
-    const list =
-      rows.join('\n');
+        const authorTag =
+          msg.author?.tag ||
+          saved?.authorTag ||
+          'Unknown';
 
-    const audit = await findAudit(
-      first.guild,
-      AuditLogEvent.MessageBulkDelete,
-      first.channelId,
-      20000
+        const embeds = msg.embeds?.length
+          ? [...msg.embeds].map(serializeEmbedData)
+          : (saved?.embeds || []);
+
+        const messageText = formatMessageForLog(
+          msg.content || saved?.content || '',
+          embeds
+        );
+
+        return {
+          authorId: msg.author?.id || saved?.authorId || null,
+          authorTag,
+          bot: Boolean(msg.author?.bot) || saved?.authorId === client.user?.id,
+          text: messageText || 'محتوى الرسالة غير متاح'
+        };
+      })
     );
 
+    const uniqueAuthors = new Map();
+    for (const item of recovered) {
+      const key = item.authorId || item.authorTag;
+      if (!uniqueAuthors.has(key)) {
+        uniqueAuthors.set(key, item.authorTag);
+      }
+    }
+
+    const audit = await findAudit(
+      guild,
+      AuditLogEvent.MessageBulkDelete,
+      channelId,
+      30000,
+      null,
+      { consume: false, minAge: -5000 }
+    );
+
+    const executor =
+      audit?.executor ||
+      (audit?.executorId
+        ? await client.users.fetch(audit.executorId).catch(() => null)
+        : null);
+
+    const preview = recovered
+      .slice(0, 12)
+      .map((item, index) =>
+        `**${index + 1}. ${trim(item.authorTag, 80)}** — ${trim(item.text, 180)}`
+      )
+      .join('\n');
+
     await sendLog('logs', {
-      title:
-        '🗑️ BULK MESSAGE DELETE',
-      description:
-        `**تم حذف ${eligibleMessages.size} رسالة مرة واحدة**`,
+      title: '🧹 PURGE — BULK MESSAGE DELETE',
+      description: `**تم حذف ${allMessages.length} رسالة دفعة واحدة (Purge).**`,
       color: COLORS.danger,
+      timestamp: deletedAt,
       fields: [
         {
           name: '📍 الروم',
-          value: `${first.channel}`
+          value: channel ? `${channel} • \`${channelId}\`` : `< #${channelId} > • \`${channelId}\``
         },
         {
-          name: '💬 الرسائل',
-          value: trim(list, 1000)
+          name: '🗑️ عدد الرسائل المحذوفة',
+          value: String(allMessages.length),
+          inline: true
         },
         {
-          name: '🛡️ بواسطة',
-          value: audit?.executor?.bot
-            ? `🤖 **بوت قام بالحذف**\n${await executorInfo(audit)}`
-            : await executorInfo(audit)
+          name: '👥 عدد أصحاب الرسائل',
+          value: String(uniqueAuthors.size),
+          inline: true
+        },
+        {
+          name: '🤖 رسائل البوتات',
+          value: String(recovered.filter(item => item.bot).length),
+          inline: true
+        },
+        {
+          name: '🛡️ تم الحذف بواسطة',
+          value: executor
+            ? userInfo(executor)
+            : audit?.executorId
+              ? `<@${audit.executorId}> • \`${audit.executorId}\``
+              : 'Discord لم يحدد منفذ العملية في Audit Log'
+        },
+        {
+          name: '📋 تفاصيل الرسائل (أول 12 رسالة)',
+          value: trim(preview || 'لم تتوفر بيانات الرسائل المحذوفة', 1024)
         }
       ]
+    });
+
+    // Remove deleted messages from the in-memory cache after the purge log is built.
+    for (const msg of allMessages) {
+      messageCache.delete(msg.id);
+    }
+
+    console.log('[PURGE] Bulk message deletion logged', {
+      guildId: guild.id,
+      channelId,
+      deletedCount: allMessages.length,
+      executorId: audit?.executorId || null,
+      auditEntryId: audit?.id || null
     });
   }
 );
