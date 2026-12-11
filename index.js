@@ -1175,9 +1175,7 @@ async function completePendingVoiceDisconnect(pending, audit = null) {
     timestamp: pending.createdAt,
     fields: [
       { name: '👤 العضو', value: userInfo(pending.user) },
-      { name: '📍 الروم اللي خرج منه', value: pending.channelText },
-      { name: '🚪 نوع الخروج', value: 'خروج عادي / انقطاع اتصال — لم يتم العثور على إجراء فصل إداري مطابق' },
-      { name: '👤 بواسطة', value: userInfo(pending.user) }
+      { name: '📍 الروم اللي خرج منه', value: pending.channelText }
     ]
   });
   console.log('[VOICE] Logged leave without matching disconnect audit', {
