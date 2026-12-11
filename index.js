@@ -921,26 +921,20 @@ function getAuditCount(entry) {
 function queueVoiceAuditEntry(guild, entry) {
   if (!guild || !(entry?.executorId || entry?.executor?.id)) return;
   if (![AuditLogEvent.MemberMove, AuditLogEvent.MemberDisconnect].includes(entry.action)) return;
-
   const key = voiceAuditActionKey(guild.id, entry.action);
-  const list = (voiceAuditQueue.get(key) || []).filter(
-    item => item.id !== entry.id && isFreshAudit(item, 15000)
-  );
+  const list = (voiceAuditQueue.get(key) || []).filter(item => item.id !== entry.id && isFreshAudit(item, 30000));
   list.unshift(entry);
-  voiceAuditQueue.set(key, list.slice(0, 30));
-
+  voiceAuditQueue.set(key, list.slice(0, 50));
   setTimeout(() => {
-    const current = (voiceAuditQueue.get(key) || []).filter(
-      item => item.id !== entry.id && isFreshAudit(item, 15000)
-    );
+    const current = (voiceAuditQueue.get(key) || []).filter(item => item.id !== entry.id && isFreshAudit(item, 30000));
     if (current.length) voiceAuditQueue.set(key, current);
     else voiceAuditQueue.delete(key);
-  }, 16000);
+  }, 31000);
 }
 
 function getQueuedVoiceAudits(guild, action) {
   const key = voiceAuditActionKey(guild.id, action);
-  const list = (voiceAuditQueue.get(key) || []).filter(item => isFreshAudit(item, 15000));
+  const list = (voiceAuditQueue.get(key) || []).filter(item => isFreshAudit(item, 30000));
   if (list.length) voiceAuditQueue.set(key, list);
   else voiceAuditQueue.delete(key);
   return list;
@@ -990,11 +984,11 @@ async function findVoiceAudit(guild, type, memberId, channelId, maxAge = 30000) 
     const targetId = rawTargetId ? String(rawTargetId) : null;
     const auditChannelId = getAuditChannelId(entry);
 
-    // An exact target member match is authoritative for disconnect/move.
-    // Discord may report a different or missing channel in the audit entry,
-    // so only use the channel as a fallback when target_id is unavailable.
-    if (targetId && targetId !== wantedMemberId) return false;
-    if (!targetId && (!channelId || !auditChannelId || String(auditChannelId) !== wantedChannelId)) return false;
+    // Never attribute an action by channel alone: a nearby action against
+    // another member must not be mistaken for this member's disconnect/move.
+    if (!targetId || targetId !== wantedMemberId) return false;
+    // When Discord includes the affected voice channel, require it to match.
+    if (auditChannelId && channelId && String(auditChannelId) !== wantedChannelId) return false;
 
     const assignments = voiceAuditAssignments.get(`${guild.id}:${entry.id}`);
     if (assignments?.has(wantedMemberId)) return true;
@@ -1874,58 +1868,39 @@ client.on(
     }
 
 // ------------------------------
-// DISCONNECT / LEAVE
+// SELF LEAVE vs ADMIN DISCONNECT
 // ------------------------------
 if (disconnected) {
-  const audit = await findVoiceAudit(
-    guild,
-    AuditLogEvent.MemberDisconnect,
-    user.id,
-    oldState.channelId,
-    30000
-  );
-
-  const disconnectExecutorId = audit?.executorId || audit?.executor?.id;
-  if (disconnectExecutorId) {
-    const executor = audit.executor || await client.users.fetch(disconnectExecutorId).catch(() => null);
-
+  // Only an exact MemberDisconnect audit entry for this member can produce
+  // VOICE DISCONNECT. Channel-only or unrelated audit entries are never used.
+  const audit = await findVoiceAudit(guild, AuditLogEvent.MemberDisconnect, user.id, oldState.channelId, 12000);
+  const executorId = audit?.executorId || audit?.executor?.id || null;
+  if (executorId && executorId !== user.id) {
+    const executor = audit.executor || await client.users.fetch(executorId).catch(() => null);
     await sendLog('voice', {
-      title: '📤 VOICE DISCONNECT',
-      description: '**تم فصل العضو من الروم الصوتي بواسطة الإدارة**',
+      title: '🛑 VOICE DISCONNECT',
+      description: '**الإدارة فصلت العضو من الروم الصوتي**',
       color: COLORS.danger,
       thumbnail: user.displayAvatarURL(),
       fields: [
         ...base,
-        {
-          name: '📍 الروم السابق',
-          value: channelText(oldState)
-        },
-        {
-          name: '🛡️ بواسطة',
-          value: executor ? userInfo(executor) : `<@${disconnectExecutorId}>`
-        },
-        {
-          name: '🔢 عدد الـ Actions',
-          value: String(getAuditCount(audit))
-        }
+        { name: '📍 الروم اللي اتفصل منه', value: channelText(oldState) },
+        { name: '🛡️ المسؤول عن الفصل', value: executor ? userInfo(executor) : '<@' + executorId + '>' },
+        { name: '📋 مصدر التأكيد', value: 'Discord Audit Log • Member Disconnect' },
+        { name: '👥 عدد الأعضاء في نفس العملية', value: String(getAuditCount(audit)) }
       ]
     });
   } else {
     await sendLog('voice', {
-      title: '📤 VOICE LEAVE',
-      description: '**العضو خرج من الروم الصوتي**',
+      title: '👋 VOICE LEAVE',
+      description: '**العضو خرج من الروم بنفسه أو انقطع اتصاله**',
       color: COLORS.warning,
       thumbnail: user.displayAvatarURL(),
       fields: [
         ...base,
-        {
-          name: '📍 الروم السابق',
-          value: channelText(oldState)
-        },
-        {
-          name: '🛡️ بواسطة',
-          value: userInfo(user)
-        }
+        { name: '📍 الروم اللي خرج منه', value: channelText(oldState) },
+        { name: '🚪 نوع الخروج', value: 'خروج عادي / انقطاع اتصال — لم يتم العثور على إجراء فصل إداري مطابق' },
+        { name: '👤 بواسطة', value: userInfo(user) }
       ]
     });
   }
