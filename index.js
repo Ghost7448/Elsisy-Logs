@@ -1349,10 +1349,9 @@ async function findMessageDeleteAudit(
       return false;
     }
 
-    if (
-      entry.targetId &&
-      entry.targetId !== authorId
-    ) {
+    // Only attribute a deletion when Discord identifies the exact message author.
+    // A missing target ID must never be treated as a match for an unrelated deletion.
+    if (!entry.targetId || String(entry.targetId) !== String(authorId)) {
       return false;
     }
 
