@@ -658,6 +658,46 @@ async function findAudit(
 
   return null;
 }
+// Strict timeout audit resolver: require the exact member and exact timeout value.
+// This prevents unrelated MemberUpdate entries from being attributed to a timeout.
+function timeoutAuditValueMatches(value, expectedTimestamp) {
+  if (expectedTimestamp == null) return value == null;
+  if (value == null) return false;
+  let actual;
+  if (value instanceof Date) actual = value.getTime();
+  else if (typeof value === 'number') actual = value;
+  else if (typeof value === 'string') {
+    const numeric = Number(value);
+    actual = Number.isFinite(numeric) && value.trim() !== '' ? numeric : Date.parse(value);
+  } else if (typeof value?.timestamp === 'number') actual = value.timestamp;
+  if (!Number.isFinite(actual)) return false;
+  if (actual > 0 && actual < 100000000000) actual *= 1000;
+  return Math.abs(actual - expectedTimestamp) <= 2000;
+}
+
+async function findTimeoutAudit(guild, memberId, expectedTimeout, maxAge = 30000) {
+  if (!guild || !memberId) return null;
+  for (let attempt = 0; attempt < 12; attempt++) {
+    if (attempt) await wait(500);
+    try {
+      const logs = await guild.fetchAuditLogs({ type: AuditLogEvent.MemberUpdate, limit: 50 });
+      const candidates = [...logs.entries.values()].filter(entry => {
+        if (!entry || entry.targetId !== memberId || !entry.executorId) return false;
+        if (!isFreshAudit(entry, maxAge)) return false;
+        const consumedUntil = consumedAuditEntries.get(guild.id + ':' + entry.id);
+        if (consumedUntil && consumedUntil > Date.now()) return false;
+        return (entry.changes || []).some(change =>
+          change.key === 'communication_disabled_until' && timeoutAuditValueMatches(change.new, expectedTimeout)
+        );
+      }).sort((a, b) => b.createdTimestamp - a.createdTimestamp);
+      if (!candidates.length) continue;
+      const entry = candidates[0];
+      markAuditConsumed(guild, entry, 10000);
+      return entry;
+    } catch {}
+  }
+  return null;
+}
 // Strict resolver for member role changes.
 // IMPORTANT: This intentionally returns null when Discord did not provide
 // a matching audit entry. We never guess an executor for a role change.
@@ -3305,52 +3345,34 @@ client.on(
     const newTimeout = newMember.communicationDisabledUntilTimestamp || null;
 
     if (oldTimeout !== newTimeout) {
-      // AutoMod has its own action-execution event. Give it a moment to arrive,
-      // then avoid duplicating the timeout log if AutoMod already handled it.
+      // AutoMod has its own action-execution event and logs itself.
       let autoModHandled = false;
       if (newTimeout) {
         await wait(1800);
-        const autoModKey = `${newMember.guild.id}:${newMember.id}`;
+        const autoModKey = newMember.guild.id + ':' + newMember.id;
         const autoModUntil = autoModTimeoutCache.get(autoModKey);
         autoModHandled = Boolean(autoModUntil && autoModUntil > Date.now());
       }
 
-      if (!autoModHandled) {
-        const audit = await findAudit(
-          newMember.guild,
-          AuditLogEvent.MemberUpdate,
-          newMember.id,
-          20000,
-          ['communication_disabled_until', 'timeout']
-        );
-
-        await sendLog('timeouts', {
-          title: newTimeout ? '⏳ MEMBER TIMEOUT' : '✅ TIMEOUT REMOVED',
-          description: newTimeout
-            ? '**تم إعطاء العضو Timeout**'
-            : '**تم إزالة Timeout من العضو**',
-          color: newTimeout ? COLORS.danger : COLORS.success,
-          thumbnail: newMember.user.displayAvatarURL(),
-          fields: [
-            { name: '👤 العضو', value: memberInfo(newMember) },
-            {
-              name: '⏱️ المدة',
-              value: newTimeout
-                ? `<t:${Math.floor(newTimeout / 1000)}:F>`
-                : 'تم الإلغاء'
-            },
-            {
-              name: '📝 السبب',
-              value: newTimeout
-                ? (audit?.reason?.trim() || 'لم يتم تحديد سبب')
-                : 'تم إزالة التايم'
-            },
-            {
-              name: '🛡️ بواسطة',
-              value: await executorInfo(audit)
-            }
-          ]
-        });
+      // A timeout that simply expired is not a moderator removal action.
+      const expiredNaturally = !newTimeout && oldTimeout && oldTimeout <= Date.now();
+      if (!autoModHandled && !expiredNaturally) {
+        const audit = await findTimeoutAudit(newMember.guild, newMember.id, newTimeout, 30000);
+        // Never emit a timeout log with an unknown actor or an unrelated audit entry.
+        if (audit?.executorId) {
+          await sendLog('timeouts', {
+            title: newTimeout ? '⏳ MEMBER TIMEOUT' : '✅ TIMEOUT REMOVED',
+            description: newTimeout ? '**تم إعطاء العضو Timeout**' : '**تم إزالة Timeout من العضو**',
+            color: newTimeout ? COLORS.danger : COLORS.success,
+            thumbnail: newMember.user.displayAvatarURL(),
+            fields: [
+              { name: '👤 العضو', value: memberInfo(newMember) },
+              { name: '⏱️ المدة', value: newTimeout ? '<t:' + Math.floor(newTimeout / 1000) + ':F>' : 'تم الإلغاء' },
+              { name: '📝 السبب', value: audit.reason?.trim() || 'لم يتم تحديد سبب' },
+              { name: '🛡️ بواسطة', value: await executorInfo(audit) }
+            ]
+          });
+        }
       }
     }
 
