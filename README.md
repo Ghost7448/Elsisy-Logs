@@ -43,11 +43,13 @@ On logs server:
 - Embed Links
 - Attach Files
 
-## 5) Optional database / history settings
+## 5) Message database and full history backup
 
 - `DB_PATH`: SQLite file path. On Railway, attach a Persistent Volume and set this to a path inside the mounted volume, for example `/data/messages.db`.
-- `HISTORICAL_SYNC=true`: optionally import older messages on startup. Disabled by default to avoid repeatedly scanning every channel.
-- `HISTORICAL_SYNC_LIMIT=500`: maximum number of historical messages imported per channel when sync is enabled.
+- Every time the bot starts, it automatically scans the complete available message history in every readable text channel, in pages of 100, and saves it to SQLite. Existing message IDs are updated rather than duplicated.
+- Every new guild message is also saved immediately, including bot messages. `LOG_BOT_MESSAGES` only controls whether bot messages appear in log embeds; it does not disable database backup.
+- The bot needs `View Channel` and `Read Message History` in each channel. Enable `MESSAGE CONTENT INTENT` in the Discord Developer Portal so message text can be read.
+- Keep the SQLite database on persistent storage. If the database file is lost or the hosting platform uses ephemeral storage, the saved backup will be lost and must be rebuilt from the history Discord still makes available.
 - Node.js `>=22.5.0` is required because the bot uses the built-in `node:sqlite` module.
 
 ## 6) Start
