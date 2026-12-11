@@ -1023,10 +1023,16 @@ async function findVoiceAudit(guild, type, memberId, channelId, maxAge = 30000, 
       return false;
     }
 
-    // Never attribute an action by channel alone: a nearby action against
-    // another member must not be mistaken for this member's disconnect/move.
-    // When Discord includes the affected voice channel, require it to match.
-    if (auditChannelId && channelId && String(auditChannelId) !== wantedChannelId) return false;
+    // For MemberMove, Discord supplies the destination channel and it must match.
+    // MemberDisconnect audit payloads can expose extra.channel as a display name
+    // rather than a snowflake ID, so channel comparison is not reliable there.
+    // The exact target identity + action type are the authoritative checks.
+    if (
+      entry.action !== AuditLogEvent.MemberDisconnect &&
+      auditChannelId &&
+      channelId &&
+      String(auditChannelId) !== wantedChannelId
+    ) return false;
 
     const assignments = voiceAuditAssignments.get(`${guild.id}:${entry.id}`);
     if (assignments?.has(wantedMemberId)) return true;
@@ -1053,8 +1059,8 @@ async function findVoiceAudit(guild, type, memberId, channelId, maxAge = 30000, 
   // Finally fetch fresh Audit Logs; retry briefly because Discord can publish
   // the voice state event before its corresponding audit entry.
   // Audit-log propagation can lag behind the voice-state event.
-  for (let attempt = 0; attempt < 24; attempt++) {
-    if (attempt) await wait(500);
+  for (let attempt = 0; attempt < 12; attempt++) {
+    if (attempt) await wait(250);
 
     for (const action of types) {
       try {
