@@ -79,6 +79,8 @@ const consumedAuditEntries = new Map();
 const autoModTimeoutCache = new Map();
 // Track how many distinct members have been matched to each grouped voice audit entry.
 const voiceAuditAssignments = new Map();
+// Pending voice leaves are held briefly so late Discord Audit Log events can identify admin disconnects.
+const pendingVoiceDisconnects = new Map();
 
 // ============================================
 // BULK VOICE DISCONNECT CACHE
@@ -400,7 +402,7 @@ function isSource(guild) {
   return guild && guild.id === CONFIG.sourceGuildId;
 }
 
-function timestamp() {
+function timestamp(value = new Date()) {
   return new Intl.DateTimeFormat('en-GB', {
     timeZone: 'Africa/Cairo',
     day: '2-digit',
@@ -410,7 +412,7 @@ function timestamp() {
     minute: '2-digit',
     second: '2-digit',
     hour12: true
-  }).format(new Date());
+  }).format(value instanceof Date ? value : new Date(value));
 }
 
 function trim(text, max = 1000) {
@@ -533,9 +535,9 @@ async function sendLog(type, options = {}) {
         4096
       )
     )
-    .setTimestamp()
+    .setTimestamp(options.timestamp ? new Date(options.timestamp) : new Date())
     .setFooter({
-      text: `𝐄𝐥𝐬𝐢𝐬𝐲 𝐋𝐨𝐠𝐬 | ${timestamp()}`,
+      text: `𝐄𝐥𝐬𝐢𝐬𝐲 𝐋𝐨𝐠𝐬 | ${timestamp(options.timestamp ? new Date(options.timestamp) : new Date())}`,
       iconURL: CONFIG.footerIcon
     });
 
@@ -1072,6 +1074,19 @@ async function findVoiceAudit(guild, type, memberId, channelId, maxAge = 30000, 
         for (const entry of candidates) {
           if (!claimVoiceAuditEntry(guild, entry, memberId)) continue;
           queueVoiceAuditEntry(guild, entry);
+    if (entry.action === AuditLogEvent.MemberDisconnect) {
+      console.log('[VOICE AUDIT] MemberDisconnect received', {
+        targetId: entry.targetId || null,
+        targetName: entry.target?.username || entry.target?.tag || entry.target?.globalName || null,
+        executorId: entry.executorId || entry.executor?.id || null,
+        count: entry.extra?.count ?? null,
+        auditId: entry.id,
+        createdTimestamp: entry.createdTimestamp
+      });
+      resolvePendingVoiceDisconnects(guild, entry).catch(error =>
+        console.error('[VOICE AUDIT] Pending match failed:', error)
+      );
+    }
           return entry;
         }
       } catch {
@@ -1081,6 +1096,94 @@ async function findVoiceAudit(guild, type, memberId, channelId, maxAge = 30000, 
   }
 
   return null;
+}
+
+
+async function completePendingVoiceDisconnect(pending, audit = null) {
+  if (!pending || pending.settled) return;
+  pending.settled = true;
+  if (pending.timer) clearTimeout(pending.timer);
+  pendingVoiceDisconnects.delete(pending.key);
+
+  const executorId = audit?.executorId || audit?.executor?.id || null;
+  if (executorId && String(executorId) !== String(pending.user.id)) {
+    const executor = audit.executor || await client.users.fetch(executorId).catch(() => null);
+    await sendLog('voice', {
+      title: '🛑 VOICE DISCONNECT',
+      description: '**الإدارة فصلت العضو من الروم الصوتي**',
+      color: COLORS.danger,
+      thumbnail: pending.user.displayAvatarURL(),
+      timestamp: pending.createdAt,
+      fields: [
+        { name: '👤 العضو', value: userInfo(pending.user) },
+        { name: '📍 الروم اللي اتفصل منه', value: pending.channelText },
+        { name: '🛡️ المسؤول عن الفصل', value: executor ? userInfo(executor) : '<@' + executorId + '>' },
+        { name: '📋 مصدر التأكيد', value: 'Discord Audit Log • Member Disconnect' },
+        { name: '👥 عدد الأعضاء في نفس العملية', value: String(getAuditCount(audit)) }
+      ]
+    });
+    console.log('[VOICE] Confirmed admin disconnect', {
+      memberId: pending.user.id,
+      executorId,
+      auditId: audit.id,
+      delayMs: Date.now() - pending.createdAt
+    });
+    return;
+  }
+
+  await sendLog('voice', {
+    title: '👋 VOICE LEAVE',
+    description: '**العضو خرج من الروم بنفسه أو انقطع اتصاله**',
+    color: COLORS.warning,
+    thumbnail: pending.user.displayAvatarURL(),
+    timestamp: pending.createdAt,
+    fields: [
+      { name: '👤 العضو', value: userInfo(pending.user) },
+      { name: '📍 الروم اللي خرج منه', value: pending.channelText },
+      { name: '🚪 نوع الخروج', value: 'خروج عادي / انقطاع اتصال — لم يتم العثور على إجراء فصل إداري مطابق' },
+      { name: '👤 بواسطة', value: userInfo(pending.user) }
+    ]
+  });
+  console.log('[VOICE] Logged leave without matching disconnect audit', {
+    memberId: pending.user.id,
+    waitedMs: Date.now() - pending.createdAt
+  });
+}
+
+async function resolvePendingVoiceDisconnects(guild, entry) {
+  if (!guild || entry?.action !== AuditLogEvent.MemberDisconnect) return;
+  const executorId = entry.executorId || entry.executor?.id;
+  if (!executorId || !isFreshAudit(entry, 30000)) return;
+
+  const rawTarget = entry.target;
+  const targetId = entry.targetId || rawTarget?.id || null;
+  const targetNames = [
+    typeof rawTarget === 'string' ? rawTarget : null,
+    rawTarget?.username,
+    rawTarget?.tag,
+    rawTarget?.globalName,
+    rawTarget?.displayName,
+    rawTarget?.user?.username,
+    rawTarget?.user?.tag,
+    targetId && !/^\\d{17,20}$/.test(String(targetId)) ? String(targetId) : null
+  ].filter(Boolean).map(value => String(value).trim().toLowerCase());
+
+  for (const pending of pendingVoiceDisconnects.values()) {
+    if (pending.guild.id !== guild.id || pending.settled) continue;
+    if (Date.now() - pending.createdAt > 30000) continue;
+
+    const user = pending.user;
+    const names = [
+      user.username, user.tag, user.globalName, user.displayName
+    ].filter(Boolean).map(value => String(value).trim().toLowerCase());
+
+    const exactIdMatch = targetId && String(targetId) === String(user.id);
+    const nameMatch = targetNames.length && names.some(name => targetNames.includes(name));
+    if (!exactIdMatch && !nameMatch) continue;
+
+    if (!claimVoiceAuditEntry(guild, entry, user.id)) continue;
+    await completePendingVoiceDisconnect(pending, entry);
+  }
 }
 
 // SERVER MUTE / SERVER DEAF / STAGE SUPPRESS are all MemberUpdate audit entries.
@@ -1915,38 +2018,34 @@ client.on(
 // SELF LEAVE vs ADMIN DISCONNECT
 // ------------------------------
 if (disconnected) {
-  // Only an exact MemberDisconnect audit entry for this member can produce
-  // VOICE DISCONNECT. Channel-only or unrelated audit entries are never used.
-  const audit = await findVoiceAudit(guild, AuditLogEvent.MemberDisconnect, user.id, oldState.channelId, 12000, user);
-  const executorId = audit?.executorId || audit?.executor?.id || null;
-  if (executorId && executorId !== user.id) {
-    const executor = audit.executor || await client.users.fetch(executorId).catch(() => null);
-    await sendLog('voice', {
-      title: '🛑 VOICE DISCONNECT',
-      description: '**الإدارة فصلت العضو من الروم الصوتي**',
-      color: COLORS.danger,
-      thumbnail: user.displayAvatarURL(),
-      fields: [
-        ...base,
-        { name: '📍 الروم اللي اتفصل منه', value: channelText(oldState) },
-        { name: '🛡️ المسؤول عن الفصل', value: executor ? userInfo(executor) : '<@' + executorId + '>' },
-        { name: '📋 مصدر التأكيد', value: 'Discord Audit Log • Member Disconnect' },
-        { name: '👥 عدد الأعضاء في نفس العملية', value: String(getAuditCount(audit)) }
-      ]
-    });
-  } else {
-    await sendLog('voice', {
-      title: '👋 VOICE LEAVE',
-      description: '**العضو خرج من الروم بنفسه أو انقطع اتصاله**',
-      color: COLORS.warning,
-      thumbnail: user.displayAvatarURL(),
-      fields: [
-        ...base,
-        { name: '📍 الروم اللي خرج منه', value: channelText(oldState) },
-        { name: '🚪 نوع الخروج', value: 'خروج عادي / انقطاع اتصال — لم يتم العثور على إجراء فصل إداري مطابق' },
-        { name: '👤 بواسطة', value: userInfo(user) }
-      ]
-    });
+  // Discord may emit the voice-state event before the corresponding audit entry.
+  // Keep this event pending briefly; the audit-log gateway event can resolve it.
+  const pending = {
+    key: `${guild.id}:${user.id}:${Date.now()}:${oldState.channelId}`,
+    guild,
+    user,
+    channelText: channelText(oldState),
+    createdAt: Date.now(),
+    settled: false,
+    timer: null
+  };
+  pendingVoiceDisconnects.set(pending.key, pending);
+  pending.timer = setTimeout(() => {
+    completePendingVoiceDisconnect(pending, null).catch(error =>
+      console.error('[VOICE] Pending disconnect fallback failed:', error)
+    );
+  }, 7000);
+
+  const audit = await findVoiceAudit(
+    guild,
+    AuditLogEvent.MemberDisconnect,
+    user.id,
+    oldState.channelId,
+    30000,
+    user
+  );
+  if (audit) {
+    await completePendingVoiceDisconnect(pending, audit);
   }
 }
 
