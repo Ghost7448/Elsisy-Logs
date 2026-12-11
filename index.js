@@ -65,6 +65,7 @@ function rememberMessage(message) {
   }
 }
 const inviteCache = new Map();
+const inviteScanQueues = new Map();
 const auditEntryCache = new Map();
 // Cache fresh voice-related audit entries so VoiceStateUpdate can resolve the real executor.
 const voiceAuditCache = new Map();
@@ -1239,6 +1240,10 @@ client.on(
       await getMessageFromDb(
         message.id
       ).catch(() => null);
+
+    if (!CONFIG.logBotMessages && (message.author?.bot || saved?.authorId === client.user?.id)) {
+      return;
+    }
 
     if (message.partial) {
       await message
@@ -3435,6 +3440,24 @@ async function refreshInviteCache(guild) {
 }
 
 async function findUsedInvite(guild) {
+  const previous = inviteScanQueues.get(guild.id) || Promise.resolve();
+  let release;
+  const current = new Promise(resolve => { release = resolve; });
+  const queued = previous.then(() => current);
+  inviteScanQueues.set(guild.id, queued);
+  await previous;
+
+  try {
+    return await findUsedInviteUnlocked(guild);
+  } finally {
+    release();
+    if (inviteScanQueues.get(guild.id) === queued) {
+      inviteScanQueues.delete(guild.id);
+    }
+  }
+}
+
+async function findUsedInviteUnlocked(guild) {
   const hadSnapshot = inviteCache.has(guild.id);
   const oldInvites = inviteCache.get(guild.id) || new Map();
 
