@@ -13,12 +13,13 @@ Rename `.env.example` to `.env` and put:
 
 You can either:
 - put exact channel IDs in `.env`, OR
-- keep them empty and name the channels exactly:
+- leave IDs empty and name the channels exactly:
   - 〘 Logs 〙
   - 〘 Roles 〙
   - 〘 Voice・State 〙
   - 〘 Bans 〙
   - 〘 Kicks 〙
+  - 〘 Bot・State 〙 (optional)
 
 ## 3) Discord Developer Portal
 Enable these Privileged Gateway Intents:
@@ -38,7 +39,14 @@ On logs server:
 - Embed Links
 - Attach Files
 
-## 5) Start
+## 5) Optional database / history settings
+
+- `DB_PATH`: SQLite file path. On Railway, attach a Persistent Volume and set this to a path inside the mounted volume, for example `/data/messages.db`.
+- `HISTORICAL_SYNC=true`: optionally import older messages on startup. Disabled by default to avoid repeatedly scanning every channel.
+- `HISTORICAL_SYNC_LIMIT=500`: maximum number of historical messages imported per channel when sync is enabled.
+- Node.js `>=22.5.0` is required because the bot uses the built-in `node:sqlite` module.
+
+## 6) Start
 ```bash
 npm start
 ```
