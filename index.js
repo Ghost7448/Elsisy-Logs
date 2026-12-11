@@ -9,6 +9,7 @@ const {
   Events,
   EmbedBuilder,
   AuditLogEvent,
+  AutoModerationActionType,
   PermissionsBitField
 } = require('discord.js');
 const { DatabaseSync } = require('node:sqlite');
@@ -30,7 +31,8 @@ const CONFIG = {
     voice: process.env.VOICE_CHANNEL_ID,
     bans: process.env.BANS_CHANNEL_ID,
     kicks: process.env.KICKS_CHANNEL_ID,
-    botState: process.env.BOT_STATE_CHANNEL_ID
+    botState: process.env.BOT_STATE_CHANNEL_ID,
+    timeouts: process.env.TIMEOUTS_CHANNEL_ID
   }
 };
 
@@ -71,6 +73,8 @@ const auditEntryCache = new Map();
 const voiceAuditCache = new Map();
 const voiceAuditQueue = new Map();
 const consumedAuditEntries = new Map();
+// Correlate AutoMod timeout executions with the matching member update to avoid duplicate logs.
+const autoModTimeoutCache = new Map();
 // Track how many distinct members have been matched to each grouped voice audit entry.
 const voiceAuditAssignments = new Map();
 
@@ -445,7 +449,8 @@ async function getChannel(type) {
   const channelNames = {
     logs: '〘 Logs 〙', roles: '〘 Roles 〙',
     voice: '〘 Voice・State 〙', bans: '〘 Bans 〙',
-    kicks: '〘 Kicks 〙', botState: '〘 Bot・State 〙'
+    kicks: '〘 Kicks 〙', botState: '〘 Bot・State 〙',
+    timeouts: '〘 Timeouts 〙'
   };
   const configuredId = CONFIG.channels[type];
   if (configuredId) {
@@ -3157,6 +3162,51 @@ client.on(
 );
 
 // ============================================
+// AUTOMOD TIMEOUT LOGS
+// ============================================
+
+client.on(Events.AutoModerationActionExecution, async execution => {
+  const guild = execution.guild;
+  if (!guild || !isSource(guild)) return;
+
+  if (execution.action?.type !== AutoModerationActionType.Timeout) return;
+
+  const userId = execution.userId;
+  if (!userId) return;
+
+  const cacheKey = `${guild.id}:${userId}`;
+  autoModTimeoutCache.set(cacheKey, Date.now() + 10000);
+  setTimeout(() => {
+    const expiry = autoModTimeoutCache.get(cacheKey);
+    if (expiry && expiry <= Date.now()) autoModTimeoutCache.delete(cacheKey);
+  }, 11000);
+
+  const user = await client.users.fetch(userId).catch(() => null);
+  const ruleName =
+    execution.rule?.name ||
+    execution.ruleName ||
+    (execution.ruleId ? `Rule ID: ${execution.ruleId}` : 'قاعدة AutoMod غير معروفة');
+  const matchedKeyword = execution.matchedKeyword || 'غير متاح';
+  const durationSeconds = execution.action?.metadata?.durationSeconds;
+  const durationText = Number.isFinite(durationSeconds)
+    ? `<t:${Math.floor(Date.now() / 1000) + durationSeconds}:R> (${durationSeconds} ثانية)`
+    : 'غير متاحة من Discord';
+
+  await sendLog('timeouts', {
+    title: '🤖 AUTOMOD TIMEOUT',
+    description: '**تم إعطاء العضو Timeout تلقائيًا بواسطة AutoMod**',
+    color: COLORS.danger,
+    thumbnail: user?.displayAvatarURL?.(),
+    fields: [
+      { name: '👤 العضو', value: user ? targetUserInfo(user) : `<@${userId}>\\n\\`${userId}\\`` },
+      { name: '📝 السبب', value: `مخالفة قاعدة AutoMod: **${ruleName}**\\nالكلمة المطابقة: **${matchedKeyword}**` },
+      { name: '⏱️ المدة', value: durationText },
+      { name: '🛡️ بواسطة', value: '🤖 Discord AutoMod' }
+    ]
+  });
+});
+
+// ============================================
 // MEMBER ROLE ASSIGN / REMOVE LOGS
 // ============================================
 
@@ -3210,6 +3260,15 @@ client.on(
     const newTimeout = newMember.communicationDisabledUntilTimestamp || null;
 
     if (oldTimeout !== newTimeout) {
+      // AutoMod has its own action-execution event. Give it a moment to arrive,
+      // then skip this member-update log if AutoMod already logged the timeout.
+      if (newTimeout) {
+        await wait(1800);
+        const autoModKey = `${newMember.guild.id}:${newMember.id}`;
+        const autoModUntil = autoModTimeoutCache.get(autoModKey);
+        if (autoModUntil && autoModUntil > Date.now()) return;
+      }
+
       const audit = await findAudit(
         newMember.guild,
         AuditLogEvent.MemberUpdate,
@@ -3218,7 +3277,7 @@ client.on(
         'communication_disabled_until'
       );
 
-      await sendLog('logs', {
+      await sendLog('timeouts', {
         title: newTimeout ? '⏳ MEMBER TIMEOUT' : '✅ TIMEOUT REMOVED',
         description: newTimeout
           ? '**تم إعطاء العضو Timeout**'
@@ -3232,6 +3291,12 @@ client.on(
             value: newTimeout
               ? `<t:${Math.floor(newTimeout / 1000)}:F>`
               : 'تم الإلغاء'
+          },
+          {
+            name: '📝 السبب',
+            value: newTimeout
+              ? (audit?.reason?.trim() || 'لم يتم تحديد سبب')
+              : 'تم إزالة التايم'
           },
           {
             name: '🛡️ بواسطة',
