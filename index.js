@@ -170,6 +170,7 @@ messageDb.exec(`
     channel_name TEXT,
     author_id TEXT,
     author_tag TEXT,
+    author_bot INTEGER DEFAULT 0,
     avatar TEXT,
     content TEXT,
     attachments TEXT,
@@ -185,6 +186,7 @@ messageDb.exec(`
 
 // Upgrade existing databases created by older Elsisy versions.
 for (const [column, definition] of [
+  ['author_bot', 'INTEGER DEFAULT 0'],
   ['stickers', "TEXT DEFAULT '[]'"],
   ['components', "TEXT DEFAULT '[]'"],
   ['message_type', 'INTEGER DEFAULT 0'],
@@ -317,6 +319,7 @@ async function saveMessageToDb(message) {
       channel_name,
       author_id,
       author_tag,
+      author_bot,
       avatar,
       content,
       attachments,
@@ -328,12 +331,13 @@ async function saveMessageToDb(message) {
       created_timestamp,
       updated_timestamp
     )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
       channel_id=excluded.channel_id,
       channel_name=excluded.channel_name,
       author_id=excluded.author_id,
       author_tag=excluded.author_tag,
+      author_bot=excluded.author_bot,
       avatar=excluded.avatar,
       content=excluded.content,
       attachments=excluded.attachments,
@@ -350,6 +354,7 @@ async function saveMessageToDb(message) {
     message.channel?.name || null,
     message.author?.id || null,
     message.author?.tag || null,
+    message.author?.bot ? 1 : 0,
     message.author?.displayAvatarURL?.() || null,
     message.content || '',
     JSON.stringify(attachments),
@@ -380,6 +385,7 @@ async function getMessageFromDb(messageId) {
     content: row.content || '',
     authorId: row.author_id,
     authorTag: row.author_tag,
+    authorBot: Boolean(row.author_bot),
     avatar: row.avatar,
     channelId: row.channel_id,
     channelName: row.channel_name,
@@ -1447,28 +1453,73 @@ async function syncHistoricalMessages(guild) {
   historicalSyncRunning = true;
 
   try {
-    // Refresh the channel list so newly-created channels are included.
+    // Refresh channels, then include active and archived threads as well.
     await guild.channels.fetch().catch(error => {
       console.warn('[Elsisy] Could not refresh guild channels:', error.message);
     });
 
-    const channels = [...guild.channels.cache.values()]
-      .filter(channel => {
-        try {
-          return channel.isTextBased?.() &&
-            !channel.isDMBased?.() &&
-            typeof channel.messages?.fetch === 'function';
-        } catch {
-          return false;
+    const channelMap = new Map();
+    const addMessageChannel = channel => {
+      try {
+        if (
+          channel?.id &&
+          channel.isTextBased?.() &&
+          !channel.isDMBased?.() &&
+          typeof channel.messages?.fetch === 'function'
+        ) {
+          channelMap.set(channel.id, channel);
         }
-      })
+      } catch {}
+    };
+
+    for (const channel of guild.channels.cache.values()) {
+      addMessageChannel(channel);
+    }
+
+    // Active threads may not be present in the normal guild channel cache.
+    try {
+      const activeResult = await guild.channels.fetchActiveThreads?.();
+      const activeThreads = activeResult?.threads || activeResult;
+      for (const thread of activeThreads?.values?.() || []) {
+        addMessageChannel(thread);
+      }
+    } catch (error) {
+      console.warn('[Elsisy] Could not fetch active threads:', error.message);
+    }
+
+    // Fetch archived public/private threads where Discord grants access.
+    // Each thread is then paginated just like an ordinary text channel.
+    for (const parent of guild.channels.cache.values()) {
+      if (typeof parent.threads?.fetchArchived !== 'function') continue;
+
+      for (const type of ['public', 'private']) {
+        try {
+          const archivedResult = await parent.threads.fetchArchived({
+            type,
+            fetchAll: true
+          });
+          const archivedThreads = archivedResult?.threads || archivedResult;
+          for (const thread of archivedThreads?.values?.() || []) {
+            addMessageChannel(thread);
+          }
+        } catch (error) {
+          // Private archived threads may require Manage Threads or prior membership.
+          console.warn(
+            `[Elsisy] Could not fetch ${type} archived threads for #${parent.name || parent.id}: ${error.message}`
+          );
+        }
+      }
+    }
+
+    const channels = [...channelMap.values()]
       .sort((a, b) => (a.rawPosition ?? 0) - (b.rawPosition ?? 0));
 
     let channelCount = 0;
     let messageCount = 0;
     let failedChannels = 0;
 
-    console.log(`[Elsisy] Full historical message sync started: ${channels.length} text channels.`);
+    console.log(`[Elsisy] Full historical message sync started: ${channels.length} message channels (including accessible threads).`);
+    console.log('[Elsisy] Message backup database:', databasePath);
 
     for (const channel of channels) {
       channelCount++;
@@ -1549,165 +1600,179 @@ client.on(
 client.on(
   Events.MessageDelete,
   async message => {
-    if (
-      !message.guild ||
-      !isSource(message.guild)
-    ) {
+    const cached = messageCache.get(message.id) || null;
+    const guild =
+      message.guild ||
+      message.channel?.guild ||
+      cached?.guild ||
+      client.guilds.cache.get(message.guildId || cached?.guildId);
+
+    if (!guild || !isSource(guild)) return;
+
+    // Never treat a cached Discord Message object as a database row:
+    // their field names and attachment/embed structures are different.
+    const saved = await getMessageFromDb(message.id).catch(() => null);
+    let liveMessage = message;
+
+    if (liveMessage.partial) {
+      liveMessage = await liveMessage.fetch().catch(() => liveMessage);
+    }
+
+    const author =
+      liveMessage.author ||
+      cached?.author ||
+      (saved?.authorId
+        ? await client.users.fetch(saved.authorId).catch(() => null)
+        : null);
+
+    const authorId = author?.id || saved?.authorId || null;
+    const authorTag =
+      author?.tag ||
+      (author?.username ? `${author.username}` : null) ||
+      saved?.authorTag ||
+      'بيانات صاحب الرسالة غير متاحة';
+    const authorIsBot = Boolean(author?.bot || saved?.authorBot);
+
+    if (!CONFIG.logBotMessages && authorIsBot) {
+      messageCache.delete(message.id);
       return;
     }
 
-    const cached =
-      messageCache.get(message.id);
-
-    const saved =
-      cached ||
-      await getMessageFromDb(
-        message.id
-      ).catch(() => null);
-
-    if (!CONFIG.logBotMessages && (message.author?.bot || saved?.authorId === client.user?.id)) {
-      return;
-    }
-
-    if (message.partial) {
-      await message
-        .fetch()
-        .catch(() => null);
-    }
-
-    const authorId =
-      message.author?.id ||
-      saved?.authorId;
+    const channelId =
+      liveMessage.channelId ||
+      message.channelId ||
+      cached?.channelId ||
+      saved?.channelId ||
+      null;
+    const channel =
+      liveMessage.channel ||
+      message.channel ||
+      cached?.channel ||
+      (channelId ? guild.channels.cache.get(channelId) : null);
 
     const deletedAt = Date.now();
+    const audit = authorId
+      ? await findMessageDeleteAudit(guild, authorId, channelId, deletedAt)
+      : null;
 
-    const audit =
-      await findMessageDeleteAudit(
-        message.guild,
-        authorId,
-        message.channelId ||
-          saved?.channelId,
-        deletedAt
-      );
-
-    let deleteExecutor =
-      audit?.executor || null;
-
-    if (
-      !deleteExecutor &&
-      audit?.executorId
-    ) {
-      deleteExecutor =
-        await client.users.fetch(
-          audit.executorId
-        ).catch(() => null);
+    let deleteExecutor = audit?.executor || null;
+    if (!deleteExecutor && audit?.executorId) {
+      deleteExecutor = await client.users.fetch(audit.executorId).catch(() => null);
     }
 
-    const deletedEmbeds = message.embeds?.length
-      ? [...message.embeds].map(serializeEmbedData)
-      : (saved?.embeds || []);
-    let content = formatMessageForLog(
-      message.content || saved?.content || '',
-      deletedEmbeds
-    );
+    const liveEmbeds = liveMessage.embeds?.length
+      ? [...liveMessage.embeds].map(serializeEmbedData)
+      : [];
+    const cachedEmbeds = cached?.embeds?.length
+      ? [...cached.embeds].map(serializeEmbedData)
+      : [];
+    const embeds = liveEmbeds.length
+      ? liveEmbeds
+      : cachedEmbeds.length
+        ? cachedEmbeds
+        : (saved?.embeds || []);
 
-    if (!content) {
-      content =
-        'تعذر استرجاع محتوى الرسالة (لم يتم حفظ محتواها قبل الحذف)';
-    }
+    const content =
+      liveMessage.content ||
+      cached?.content ||
+      saved?.content ||
+      '';
+    const formattedContent = formatMessageForLog(content, embeds) ||
+      'تعذر استرجاع محتوى الرسالة من Discord أو قاعدة البيانات.';
 
-    const attachments =
-      message.attachments?.size
-        ? [
-            ...message.attachments.values()
-          ]
-        : (
-            saved?.attachments || []
-          );
+    const liveAttachments = liveMessage.attachments?.size
+      ? [...liveMessage.attachments.values()].map(a => ({
+          id: a.id, name: a.name, url: a.url, proxyURL: a.proxyURL,
+          contentType: a.contentType, size: a.size, width: a.width,
+          height: a.height, spoiler: a.spoiler
+        }))
+      : [];
+    const cachedAttachments = cached?.attachments?.size
+      ? [...cached.attachments.values()].map(a => ({
+          id: a.id, name: a.name, url: a.url, proxyURL: a.proxyURL,
+          contentType: a.contentType, size: a.size, width: a.width,
+          height: a.height, spoiler: a.spoiler
+        }))
+      : [];
+    const attachments = liveAttachments.length
+      ? liveAttachments
+      : cachedAttachments.length
+        ? cachedAttachments
+        : (saved?.attachments || []);
+
+    const authorDisplay = author
+      ? userInfo(author)
+      : saved?.authorId
+        ? `<@${saved.authorId}> • \`${saved.authorId}\`\n${authorTag}`
+        : authorTag;
 
     await sendLog('logs', {
       title: '🗑️ MESSAGE DELETED',
-      description:
-        '**تم حذف رسالة من السيرفر**',
+      description: '**تم حذف رسالة من السيرفر**',
       color: COLORS.danger,
-      thumbnail:
-        message.author?.displayAvatarURL() ||
-        saved?.avatar,
+      thumbnail: author?.displayAvatarURL?.() || saved?.avatar || undefined,
       fields: [
         {
           name: '👤 صاحب الرسالة',
-          value: message.author
-            ? userInfo(message.author)
-            : `${saved?.authorTag || 'بيانات غير متاحة'}\n\`${saved?.authorId || 'غير متاح'}\``
+          value: authorDisplay
         },
-
         {
           name: '📍 الروم',
-          value: message.channel
-            ? `<#${message.channel.id}> • \`${message.channel.id}\``
-            : `#${saved?.channelName || 'بيانات الروم غير متاحة'}`
+          value: channel
+            ? `<#${channel.id}> • \`${channel.id}\``
+            : channelId
+              ? `<#${channelId}> • \`${channelId}\``
+              : `#${saved?.channelName || 'بيانات الروم غير متاحة'}`
         },
-
         {
           name: '💬 الرسالة المحذوفة',
-          value: code(content)
+          value: code(formattedContent)
         },
-
         {
           name: '🛡️ تم الحذف بواسطة',
-
-          // Discord does not provide an Audit Log entry for ordinary self-deletions.
-          // If no moderator entry exists, show the author as the likely self-deleter.
           value: deleteExecutor
             ? `${deleteExecutor.bot ? '🤖 **بوت قام بالحذف**\n' : ''}${userInfo(deleteExecutor)}`
-            : message.author
-              ? `${userInfo(message.author)} **(حذف ذاتي - غير مؤكد من Discord)**`
-              : saved?.authorId
-                ? `<@${saved.authorId}> **(حذف ذاتي - غير مؤكد من Discord)**`
-                : 'غير محدد (لا توجد عملية إدارية مطابقة)'
+            : authorId
+              ? `<@${authorId}> **(حذف ذاتي - غير مؤكد من Discord)**`
+              : 'غير محدد (لم تتوفر بيانات صاحب الرسالة أو منفذ الحذف)'
         }
       ]
     });
 
     if (attachments.length) {
       await sendLog('logs', {
-        title:
-          '📎 DELETED MESSAGE ATTACHMENTS',
-        description:
-          '**ملفات كانت موجودة في الرسالة المحذوفة**',
+        title: '📎 DELETED MESSAGE ATTACHMENTS',
+        description: '**ملفات كانت موجودة في الرسالة المحذوفة**',
         color: COLORS.warning,
-        fields:
-          attachments
-            .slice(0, 10)
-            .map((a, i) => ({
-              name: `📎 ملف ${i + 1}`,
-              value:
-                `[${a.name || 'Attachment'}](${a.url})`
-            }))
+        fields: attachments.slice(0, 10).map((a, i) => ({
+          name: `📎 ملف ${i + 1}`,
+          value: a.url
+            ? `[${a.name || 'Attachment'}](${a.url})`
+            : (a.name || 'مرفق بدون رابط متاح')
+        }))
       });
     }
 
-    messageCache.delete(
-      message.id
-    );
+    messageCache.delete(message.id);
   }
 );
 
 client.on(
   Events.MessageDeleteBulk,
   async messages => {
-    const deletedAt = Date.now();
     const allMessages = [...messages.values()];
     const first = allMessages[0];
-    const guild = first?.guild;
-    const channelId = first?.channelId;
+    if (!first || !allMessages.length) return;
 
-    if (!guild || !isSource(guild) || !channelId || !allMessages.length) {
-      return;
-    }
+    const guild =
+      first.guild ||
+      first.channel?.guild ||
+      client.guilds.cache.get(first.guildId);
+    const channelId = first.channelId || first.channel?.id;
 
-    // A purge is a moderation event in its own right. Always log it,
-    // regardless of LOG_BOT_MESSAGES or whether deleted messages are partial.
+    if (!guild || !isSource(guild) || !channelId) return;
+
+    const deletedAt = Date.now();
     const channel =
       guild.channels.cache.get(channelId) ||
       first.channel ||
@@ -1715,40 +1780,43 @@ client.on(
 
     const recovered = await Promise.all(
       allMessages.map(async msg => {
-        const saved =
-          messageCache.get(msg.id) ||
-          await getMessageFromDb(msg.id).catch(() => null);
-
+        const cached = messageCache.get(msg.id) || null;
+        const saved = await getMessageFromDb(msg.id).catch(() => null);
+        const author = msg.author || cached?.author || null;
+        const authorId = author?.id || saved?.authorId || null;
         const authorTag =
-          msg.author?.tag ||
+          author?.tag ||
+          (author?.username ? author.username : null) ||
           saved?.authorTag ||
           'Unknown';
 
-        const embeds = msg.embeds?.length
+        const msgEmbeds = msg.embeds?.length
           ? [...msg.embeds].map(serializeEmbedData)
-          : (saved?.embeds || []);
+          : cached?.embeds?.length
+            ? [...cached.embeds].map(serializeEmbedData)
+            : (saved?.embeds || []);
 
-        const messageText = formatMessageForLog(
-          msg.content || saved?.content || '',
-          embeds
+        const text = formatMessageForLog(
+          msg.content || cached?.content || saved?.content || '',
+          msgEmbeds
         );
 
         return {
-          authorId: msg.author?.id || saved?.authorId || null,
+          authorId,
           authorTag,
-          bot: Boolean(msg.author?.bot) || saved?.authorId === client.user?.id,
-          text: messageText || 'محتوى الرسالة غير متاح'
+          bot: Boolean(author?.bot || saved?.authorBot),
+          text: text || 'محتوى الرسالة غير متاح'
         };
       })
     );
 
-    const uniqueAuthors = new Map();
-    for (const item of recovered) {
-      const key = item.authorId || item.authorTag;
-      if (!uniqueAuthors.has(key)) {
-        uniqueAuthors.set(key, item.authorTag);
-      }
-    }
+    const visibleMessages = CONFIG.logBotMessages
+      ? recovered
+      : recovered.filter(item => !item.bot);
+
+    const uniqueAuthors = new Set(
+      visibleMessages.map(item => item.authorId || item.authorTag)
+    );
 
     const audit = await findAudit(
       guild,
@@ -1765,7 +1833,7 @@ client.on(
         ? await client.users.fetch(audit.executorId).catch(() => null)
         : null);
 
-    const preview = recovered
+    const preview = visibleMessages
       .slice(0, 12)
       .map((item, index) =>
         `**${index + 1}. ${trim(item.authorTag, 80)}** — ${trim(item.text, 180)}`
@@ -1780,7 +1848,7 @@ client.on(
       fields: [
         {
           name: '📍 الروم',
-          value: channel ? `${channel} • \`${channelId}\`` : `< #${channelId} > • \`${channelId}\``
+          value: channel ? `${channel} • \`${channelId}\`` : `<#${channelId}> • \`${channelId}\``
         },
         {
           name: '🗑️ عدد الرسائل المحذوفة',
@@ -1812,7 +1880,6 @@ client.on(
       ]
     });
 
-    // Remove deleted messages from the in-memory cache after the purge log is built.
     for (const msg of allMessages) {
       messageCache.delete(msg.id);
     }
@@ -1821,6 +1888,7 @@ client.on(
       guildId: guild.id,
       channelId,
       deletedCount: allMessages.length,
+      recoveredCount: visibleMessages.length,
       executorId: audit?.executorId || null,
       auditEntryId: audit?.id || null
     });
