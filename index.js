@@ -521,7 +521,7 @@ async function sendLog(type, options = {}) {
     console.log(
       `[Elsisy LOGS] Missing ${type.toUpperCase()} channel ID in .env`
     );
-    return;
+    return false;
   }
 
   const embed = new EmbedBuilder()
@@ -568,11 +568,13 @@ async function sendLog(type, options = {}) {
     await channel.send({
       embeds: [embed]
     });
+    return true;
   } catch (error) {
     console.error(
       '[Elsisy LOGS SEND ERROR]',
       error.message
     );
+    return false;
   }
 }
 
@@ -587,7 +589,6 @@ async function findAudit(
   if (!guild) return null;
 
   const types = Array.isArray(type) ? type : [type];
-  const now = Date.now();
   const minAge = options.minAge ?? -3000;
   const consume = options.consume !== false;
 
@@ -605,14 +606,16 @@ async function findAudit(
           .filter(entry => {
             if (!entry) return false;
 
-            const age = now - entry.createdTimestamp;
+            const age = Date.now() - entry.createdTimestamp;
             if (age < minAge || age > maxAge) return false;
 
             if (targetId && entry.targetId !== targetId) return false;
 
             if (
               changeKey &&
-              !entry.changes?.some(change => change.key === changeKey)
+              !entry.changes?.some(change =>
+                (Array.isArray(changeKey) ? changeKey : [changeKey]).includes(change.key)
+              )
             ) {
               return false;
             }
@@ -3190,13 +3193,6 @@ client.on(Events.AutoModerationActionExecution, async execution => {
   const userId = execution.userId;
   if (!userId) return;
 
-  const cacheKey = `${guild.id}:${userId}`;
-  autoModTimeoutCache.set(cacheKey, Date.now() + 10000);
-  setTimeout(() => {
-    const expiry = autoModTimeoutCache.get(cacheKey);
-    if (expiry && expiry <= Date.now()) autoModTimeoutCache.delete(cacheKey);
-  }, 11000);
-
   const user = execution.user || await client.users.fetch(userId).catch(() => null);
   const ruleName =
     execution.autoModerationRule?.name ||
@@ -3210,7 +3206,7 @@ client.on(Events.AutoModerationActionExecution, async execution => {
     ? `<t:${Math.floor(Date.now() / 1000) + durationSeconds}:R> (${durationSeconds} ثانية)`
     : 'غير متاحة من Discord';
 
-  await sendLog('timeouts', {
+  const logged = await sendLog('timeouts', {
     title: '🤖 AUTOMOD TIMEOUT',
     description: '**تم إعطاء العضو Timeout تلقائيًا بواسطة AutoMod**',
     color: COLORS.danger,
@@ -3222,6 +3218,15 @@ client.on(Events.AutoModerationActionExecution, async execution => {
       { name: '🛡️ بواسطة', value: '🤖 Discord AutoMod' }
     ]
   });
+
+  if (logged) {
+    const cacheKey = `${guild.id}:${userId}`;
+    autoModTimeoutCache.set(cacheKey, Date.now() + 10000);
+    setTimeout(() => {
+      const expiry = autoModTimeoutCache.get(cacheKey);
+      if (expiry && expiry <= Date.now()) autoModTimeoutCache.delete(cacheKey);
+    }, 11000);
+  }
 });
 
 // ============================================
@@ -3247,7 +3252,7 @@ client.on(
         AuditLogEvent.MemberUpdate,
         newMember.id,
         20000,
-        'nick'
+        ['nick', 'nickname']
       );
 
       await sendLog('logs', {
@@ -3294,7 +3299,7 @@ client.on(
           AuditLogEvent.MemberUpdate,
           newMember.id,
           20000,
-          'communication_disabled_until'
+          ['communication_disabled_until', 'timeout']
         );
 
         await sendLog('timeouts', {
