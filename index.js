@@ -81,6 +81,11 @@ const autoModTimeoutCache = new Map();
 const voiceAuditAssignments = new Map();
 // Pending voice leaves are held briefly so late Discord Audit Log events can identify admin disconnects.
 const pendingVoiceDisconnects = new Map();
+// Discord reuses one audit entry for repeated MemberMove / MemberDisconnect actions
+// by the same moderator: the entry keeps its original id and timestamp and only
+// extra.count grows. A reused entry stays usable while it still has an unclaimed
+// slot, up to this age.
+const AUDIT_REUSE_MAX_AGE = 15 * 60 * 1000;
 
 // ============================================
 // BULK VOICE DISCONNECT CACHE
@@ -963,7 +968,7 @@ function claimVoiceAuditEntry(guild, entry, memberId) {
   setTimeout(() => {
     const current = voiceAuditAssignments.get(key);
     if (current === assignments) voiceAuditAssignments.delete(key);
-  }, 30000);
+  }, AUDIT_REUSE_MAX_AGE);
 
   return true;
 }
@@ -975,9 +980,22 @@ async function findVoiceAudit(guild, type, memberId, channelId, maxAge = 30000, 
   const wantedMemberId = String(memberId);
   const wantedChannelId = String(channelId);
 
+  // A reused MemberMove / MemberDisconnect entry keeps its original createdTimestamp,
+  // so age alone must not reject it. The remaining extra.count budget further down
+  // decides whether it still explains an action.
+  const reusableAudit = entry => {
+    if (!entry) return false;
+    if (
+      entry.action !== AuditLogEvent.MemberDisconnect &&
+      entry.action !== AuditLogEvent.MemberMove
+    ) return false;
+    return Date.now() - entry.createdTimestamp <= AUDIT_REUSE_MAX_AGE;
+  };
+
   const matches = entry => {
     const executorId = entry?.executorId || entry?.executor?.id;
-    if (!executorId || !isFreshAudit(entry, maxAge)) return false;
+    if (!executorId) return false;
+    if (!isFreshAudit(entry, maxAge) && !reusableAudit(entry)) return false;
 
     // A member cannot be treated as the administrator who moved/disconnected themself.
     if (String(executorId) === wantedMemberId) return false;
