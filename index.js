@@ -192,6 +192,71 @@ function dbGet(sql, params = []) {
   return stmt.get(...params);
 }
 
+function serializeEmbedData(embed) {
+  if (!embed) return {};
+  return {
+    title: embed.title || null,
+    description: embed.description || null,
+    url: embed.url || null,
+    type: embed.type || null,
+    color: embed.color ?? null,
+    timestamp: embed.timestamp || null,
+    fields: (embed.fields || []).map(field => ({
+      name: field.name,
+      value: field.value,
+      inline: field.inline
+    })),
+    author: embed.author
+      ? {
+          name: embed.author.name,
+          url: embed.author.url,
+          iconURL: embed.author.iconURL || embed.author.icon_url || null
+        }
+      : null,
+    footer: embed.footer
+      ? {
+          text: embed.footer.text,
+          iconURL: embed.footer.iconURL || embed.footer.icon_url || null
+        }
+      : null,
+    image: embed.image?.url || (typeof embed.image === 'string' ? embed.image : null),
+    thumbnail: embed.thumbnail?.url || (typeof embed.thumbnail === 'string' ? embed.thumbnail : null),
+    video: embed.video?.url || (typeof embed.video === 'string' ? embed.video : null),
+    provider: embed.provider
+      ? { name: embed.provider.name, url: embed.provider.url }
+      : null
+  };
+}
+
+function formatEmbedsForLog(embeds = []) {
+  if (!Array.isArray(embeds) || !embeds.length) return '';
+  return embeds.slice(0, 10).map((embed, index) => {
+    const parts = [];
+    if (embed.author?.name) parts.push(`الناشر: ${embed.author.name}`);
+    if (embed.title) parts.push(`العنوان: ${embed.title}`);
+    if (embed.description) parts.push(embed.description);
+    if (embed.fields?.length) {
+      parts.push(embed.fields.slice(0, 10).map(field =>
+        `• ${field.name || 'حقل'}: ${field.value || 'بدون قيمة'}`
+      ).join('\n'));
+    }
+    if (embed.url) parts.push(`الرابط: ${embed.url}`);
+    if (embed.image) parts.push(`الصورة: ${embed.image}`);
+    if (embed.thumbnail) parts.push(`الصورة المصغرة: ${embed.thumbnail}`);
+    if (embed.video) parts.push(`الفيديو: ${embed.video}`);
+    if (embed.footer?.text) parts.push(`التذييل: ${embed.footer.text}`);
+    if (embed.provider?.name) parts.push(`المصدر: ${embed.provider.name}`);
+    if (embed.timestamp) parts.push(`التاريخ: ${embed.timestamp}`);
+    return `[Embed ${index + 1}]\n${parts.join('\n') || 'Embed بدون نص؛ تم حفظ بياناته المرئية المتاحة.'}`;
+  }).join('\n\n');
+}
+
+function formatMessageForLog(content, embeds = []) {
+  return [content, formatEmbedsForLog(embeds)]
+    .filter(value => typeof value === 'string' && value.trim())
+    .join('\n\n');
+}
+
 async function saveMessageToDb(message) {
   if (!message?.guild || !message.id) return;
 
@@ -214,29 +279,7 @@ async function saveMessageToDb(message) {
     spoiler: a.spoiler
   }));
 
-  const embeds = [...(message.embeds || [])].map(e => ({
-    title: e.title,
-    description: e.description,
-    url: e.url,
-    fields: (e.fields || []).map(f => ({
-      name: f.name,
-      value: f.value,
-      inline: f.inline
-    })),
-    author: e.author
-      ? {
-          name: e.author.name,
-          url: e.author.url,
-          iconURL: e.author.iconURL
-        }
-      : null,
-    footer: e.footer
-      ? {
-          text: e.footer.text,
-          iconURL: e.footer.iconURL
-        }
-      : null
-  }));
+  const embeds = [...(message.embeds || [])].map(serializeEmbedData);
 
   const components = [...(message.components || [])].map(row => ({
     type: row.type,
@@ -1286,60 +1329,13 @@ client.on(
         ).catch(() => null);
     }
 
-    let content =
-      message.content ||
-      saved?.content ||
-      '';
-
-    if (
-      !content &&
-      saved?.embeds?.length
-    ) {
-      const embedParts =
-        saved.embeds
-          .slice(0, 10)
-          .map((e, i) => {
-            const parts = [];
-
-            if (e.title) {
-              parts.push(
-                `**${e.title}**`
-              );
-            }
-
-            if (e.description) {
-              parts.push(
-                e.description
-              );
-            }
-
-            if (e.fields?.length) {
-              parts.push(
-                e.fields
-                  .slice(0, 10)
-                  .map(
-                    f =>
-                      `**${f.name}**: ${f.value}`
-                  )
-                  .join('\n')
-              );
-            }
-
-            if (e.url) {
-              parts.push(e.url);
-            }
-
-            return (
-              parts
-                .filter(Boolean)
-                .join('\n') ||
-              `Embed ${i + 1}`
-            );
-          });
-
-      content =
-        embedParts.join('\n\n');
-    }
+    const deletedEmbeds = message.embeds?.length
+      ? [...message.embeds].map(serializeEmbedData)
+      : (saved?.embeds || []);
+    const content = formatMessageForLog(
+      message.content || saved?.content || '',
+      deletedEmbeds
+    );
 
     if (!content) {
       content =
@@ -1388,7 +1384,7 @@ client.on(
 
           // MessageDelete does not identify the deleter. Never guess based on the author.
           value: deleteExecutor
-            ? userInfo(deleteExecutor)
+            ? `${deleteExecutor.bot ? '🤖 **بوت قام بالحذف**\n' : ''}${userInfo(deleteExecutor)}`
             : 'غير محدد (لا توجد عملية إدارية مطابقة)'
         }
       ]
@@ -1530,8 +1526,10 @@ client.on(
     const newAttachments = [...(newMessage.attachments?.values?.() || [])].map(a => ({ id: a.id, name: a.name, url: a.url, proxyURL: a.proxyURL, contentType: a.contentType, size: a.size, width: a.width, height: a.height, spoiler: a.spoiler }));
     const oldEmbeds = oldWasPartial
       ? (saved?.embeds || [])
-      : [...(oldMessage.embeds || [])].map(e => ({ title: e.title, description: e.description, url: e.url, fields: (e.fields || []).map(f => ({ name: f.name, value: f.value, inline: f.inline })), author: e.author ? { name: e.author.name, url: e.author.url, iconURL: e.author.iconURL } : null, footer: e.footer ? { text: e.footer.text, iconURL: e.footer.iconURL } : null }));
-    const newEmbeds = [...(newMessage.embeds || [])].map(e => ({ title: e.title, description: e.description, url: e.url, fields: (e.fields || []).map(f => ({ name: f.name, value: f.value, inline: f.inline })), author: e.author ? { name: e.author.name, url: e.author.url, iconURL: e.author.iconURL } : null, footer: e.footer ? { text: e.footer.text, iconURL: e.footer.iconURL } : null }));
+      : [...(oldMessage.embeds || [])].map(serializeEmbedData);
+    const newEmbeds = [...(newMessage.embeds || [])].map(serializeEmbedData);
+    const oldDisplayContent = formatMessageForLog(oldContent, oldEmbeds);
+    const newDisplayContent = formatMessageForLog(newContent, newEmbeds);
     const attachmentsChanged = JSON.stringify(oldAttachments) !== JSON.stringify(newAttachments);
     const embedsChanged = JSON.stringify(oldEmbeds) !== JSON.stringify(newEmbeds);
     const contentChanged = oldContent !== newContent;
@@ -1571,8 +1569,8 @@ client.on(
             '⬅️ الرسالة القديمة',
           value:
             code(
-              oldContent ||
-                'بدون نص'
+              oldDisplayContent ||
+                'لا يوجد نص أو Embed محفوظ في النسخة القديمة'
             )
         },
 
@@ -1581,8 +1579,8 @@ client.on(
             '➡️ الرسالة الجديدة',
           value:
             code(
-              newContent ||
-                'بدون نص'
+              newDisplayContent ||
+                'لا يوجد نص أو Embed في النسخة الجديدة'
             )
         },
 
