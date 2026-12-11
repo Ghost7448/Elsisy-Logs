@@ -77,15 +77,17 @@ const voiceAuditQueue = new Map();
 const consumedAuditEntries = new Map();
 // Correlate AutoMod timeout executions with the matching member update to avoid duplicate logs.
 const autoModTimeoutCache = new Map();
-// Track how many distinct members have been matched to each grouped voice audit entry.
-const voiceAuditAssignments = new Map();
+// Per voice audit entry: how much of its extra.count we already attributed, and to whom.
+const voiceAuditClaims = new Map();
 // Pending voice leaves are held briefly so late Discord Audit Log events can identify admin disconnects.
 const pendingVoiceDisconnects = new Map();
 // Discord reuses one audit entry for repeated MemberMove / MemberDisconnect actions
 // by the same moderator: the entry keeps its original id and timestamp and only
-// extra.count grows. A reused entry stays usable while it still has an unclaimed
-// slot, up to this age.
+// extra.count grows. A reused entry stays usable while its count keeps growing, up
+// to this age.
 const AUDIT_REUSE_MAX_AGE = 15 * 60 * 1000;
+// A repeated voice-state update for a disconnect we just attributed is not a new action.
+const DUPLICATE_CLAIM_WINDOW = 5000;
 
 // ============================================
 // BULK VOICE DISCONNECT CACHE
@@ -947,27 +949,36 @@ function getQueuedVoiceAudits(guild, action) {
   return list;
 }
 
-// A grouped entry can explain up to extra.count distinct members.
-// The same member can reuse its own match if Discord emits a duplicate state update.
+// Discord only grows extra.count when a moderator performs another action on that
+// same entry, so a disconnect really happened only when the entry's count is higher
+// than what we already attributed for it. An unchanged entry (a member leaving on
+// their own shortly after an earlier disconnect) is never claimed again.
 function claimVoiceAuditEntry(guild, entry, memberId) {
   if (!guild || !entry || !memberId) return false;
 
   const key = `${guild.id}:${entry.id}`;
-  let assignments = voiceAuditAssignments.get(key);
-  if (!assignments) {
-    assignments = new Set();
-    voiceAuditAssignments.set(key, assignments);
+  let claim = voiceAuditClaims.get(key);
+  if (!claim) {
+    claim = { consumed: 0, members: new Map() };
+    voiceAuditClaims.set(key, claim);
   }
 
   const id = String(memberId);
-  if (assignments.has(id)) return true;
+  const count = getAuditCount(entry);
+  const lastClaim = claim.members.get(id);
 
-  if (assignments.size >= getAuditCount(entry)) return false;
+  // Discord can repeat the same voice-state update; that is not a new action.
+  if (lastClaim && Date.now() - lastClaim < DUPLICATE_CLAIM_WINDOW) {
+    claim.members.set(id, Date.now());
+    return true;
+  }
 
-  assignments.add(id);
+  if (count <= claim.consumed) return false;
+
+  claim.consumed = count;
+  claim.members.set(id, Date.now());
   setTimeout(() => {
-    const current = voiceAuditAssignments.get(key);
-    if (current === assignments) voiceAuditAssignments.delete(key);
+    if (voiceAuditClaims.get(key) === claim) voiceAuditClaims.delete(key);
   }, AUDIT_REUSE_MAX_AGE);
 
   return true;
@@ -1063,9 +1074,9 @@ async function findVoiceAudit(guild, type, memberId, channelId, maxAge = 30000, 
       String(auditChannelId) !== wantedChannelId
     ) return false;
 
-    const assignments = voiceAuditAssignments.get(`${guild.id}:${entry.id}`);
-    if (assignments?.has(wantedMemberId)) return true;
-    return (assignments?.size || 0) < getAuditCount(entry);
+    // Whether this entry still explains an action is decided in claimVoiceAuditEntry,
+    // by comparing its extra.count with what we already attributed for this entry.
+    return true;
   };
 
   // First use the exact per-member cache when Discord supplies target_id.
