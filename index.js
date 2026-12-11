@@ -879,7 +879,7 @@ function getAuditCount(entry) {
 }
 
 function queueVoiceAuditEntry(guild, entry) {
-  if (!guild || !entry?.executorId) return;
+  if (!guild || !(entry?.executorId || entry?.executor?.id)) return;
   if (![AuditLogEvent.MemberMove, AuditLogEvent.MemberDisconnect].includes(entry.action)) return;
 
   const key = voiceAuditActionKey(guild.id, entry.action);
@@ -932,27 +932,29 @@ function claimVoiceAuditEntry(guild, entry, memberId) {
   return true;
 }
 
-async function findVoiceAudit(guild, type, memberId, channelId, maxAge = 15000) {
-  if (!guild || !memberId || !channelId) return null;
+async function findVoiceAudit(guild, type, memberId, channelId, maxAge = 30000) {
+  if (!guild || !memberId) return null;
 
   const types = Array.isArray(type) ? type : [type];
   const wantedMemberId = String(memberId);
   const wantedChannelId = String(channelId);
 
   const matches = entry => {
-    if (!entry?.executorId || !isFreshAudit(entry, maxAge)) return false;
+    const executorId = entry?.executorId || entry?.executor?.id;
+    if (!executorId || !isFreshAudit(entry, maxAge)) return false;
 
     // A member cannot be treated as the administrator who moved/disconnected themself.
-    if (String(entry.executorId) === wantedMemberId) return false;
+    if (String(executorId) === wantedMemberId) return false;
 
-    const targetId = entry.targetId ? String(entry.targetId) : null;
+    const rawTargetId = entry.targetId || entry.target?.id;
+    const targetId = rawTargetId ? String(rawTargetId) : null;
     const auditChannelId = getAuditChannelId(entry);
 
     // An exact target member match is authoritative for disconnect/move.
     // Discord may report a different or missing channel in the audit entry,
     // so only use the channel as a fallback when target_id is unavailable.
     if (targetId && targetId !== wantedMemberId) return false;
-    if (!targetId && (!auditChannelId || String(auditChannelId) !== wantedChannelId)) return false;
+    if (!targetId && (!channelId || !auditChannelId || String(auditChannelId) !== wantedChannelId)) return false;
 
     const assignments = voiceAuditAssignments.get(`${guild.id}:${entry.id}`);
     if (assignments?.has(wantedMemberId)) return true;
@@ -4345,8 +4347,8 @@ client.on(
         AuditLogEvent.MemberDisconnect,
         AuditLogEvent.MemberUpdate
       ].filter(Boolean).includes(entry.action) &&
-      entry.targetId &&
-      entry.executorId
+      (entry.targetId || entry.target?.id) &&
+      (entry.executorId || entry.executor?.id)
     ) {
       voiceAuditCache.set(
         voiceAuditCacheKey(guild.id, entry.action, entry.targetId),
