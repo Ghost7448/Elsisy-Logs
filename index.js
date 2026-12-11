@@ -3198,8 +3198,8 @@ client.on(Events.AutoModerationActionExecution, async execution => {
     color: COLORS.danger,
     thumbnail: user?.displayAvatarURL?.(),
     fields: [
-      { name: '👤 العضو', value: user ? targetUserInfo(user) : `<@${userId}>\\n\\`${userId}\\`` },
-      { name: '📝 السبب', value: `مخالفة قاعدة AutoMod: **${ruleName}**\\nالكلمة المطابقة: **${matchedKeyword}**` },
+      { name: '👤 العضو', value: user ? targetUserInfo(user) : `<@${userId}>\n\\`${userId}\\`` },
+      { name: '📝 السبب', value: `مخالفة قاعدة AutoMod: **${ruleName}**\nالكلمة المطابقة: **${matchedKeyword}**` },
       { name: '⏱️ المدة', value: durationText },
       { name: '🛡️ بواسطة', value: '🤖 Discord AutoMod' }
     ]
@@ -3261,49 +3261,52 @@ client.on(
 
     if (oldTimeout !== newTimeout) {
       // AutoMod has its own action-execution event. Give it a moment to arrive,
-      // then skip this member-update log if AutoMod already logged the timeout.
+      // then avoid duplicating the timeout log if AutoMod already handled it.
+      let autoModHandled = false;
       if (newTimeout) {
         await wait(1800);
         const autoModKey = `${newMember.guild.id}:${newMember.id}`;
         const autoModUntil = autoModTimeoutCache.get(autoModKey);
-        if (autoModUntil && autoModUntil > Date.now()) return;
+        autoModHandled = Boolean(autoModUntil && autoModUntil > Date.now());
       }
 
-      const audit = await findAudit(
-        newMember.guild,
-        AuditLogEvent.MemberUpdate,
-        newMember.id,
-        20000,
-        'communication_disabled_until'
-      );
+      if (!autoModHandled) {
+        const audit = await findAudit(
+          newMember.guild,
+          AuditLogEvent.MemberUpdate,
+          newMember.id,
+          20000,
+          'communication_disabled_until'
+        );
 
-      await sendLog('timeouts', {
-        title: newTimeout ? '⏳ MEMBER TIMEOUT' : '✅ TIMEOUT REMOVED',
-        description: newTimeout
-          ? '**تم إعطاء العضو Timeout**'
-          : '**تم إزالة Timeout من العضو**',
-        color: newTimeout ? COLORS.danger : COLORS.success,
-        thumbnail: newMember.user.displayAvatarURL(),
-        fields: [
-          { name: '👤 العضو', value: memberInfo(newMember) },
-          {
-            name: '⏱️ المدة',
-            value: newTimeout
-              ? `<t:${Math.floor(newTimeout / 1000)}:F>`
-              : 'تم الإلغاء'
-          },
-          {
-            name: '📝 السبب',
-            value: newTimeout
-              ? (audit?.reason?.trim() || 'لم يتم تحديد سبب')
-              : 'تم إزالة التايم'
-          },
-          {
-            name: '🛡️ بواسطة',
-            value: await executorInfo(audit)
-          }
-        ]
-      });
+        await sendLog('timeouts', {
+          title: newTimeout ? '⏳ MEMBER TIMEOUT' : '✅ TIMEOUT REMOVED',
+          description: newTimeout
+            ? '**تم إعطاء العضو Timeout**'
+            : '**تم إزالة Timeout من العضو**',
+          color: newTimeout ? COLORS.danger : COLORS.success,
+          thumbnail: newMember.user.displayAvatarURL(),
+          fields: [
+            { name: '👤 العضو', value: memberInfo(newMember) },
+            {
+              name: '⏱️ المدة',
+              value: newTimeout
+                ? `<t:${Math.floor(newTimeout / 1000)}:F>`
+                : 'تم الإلغاء'
+            },
+            {
+              name: '📝 السبب',
+              value: newTimeout
+                ? (audit?.reason?.trim() || 'لم يتم تحديد سبب')
+                : 'تم إزالة التايم'
+            },
+            {
+              name: '🛡️ بواسطة',
+              value: await executorInfo(audit)
+            }
+          ]
+        });
+      }
     }
 
     const added = newMember.roles.cache.filter(
